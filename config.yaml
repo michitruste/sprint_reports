@@ -19,7 +19,7 @@ jira:
   jql: ""
   page_size: 100
   timeout_seg: 60
-  verificar_ssl: true            # pon false solo si tu Jira interno usa certificado propio
+  verificar_ssl: true            # true | ruta a un .pem con la CA de tu empresa | false (inseguro, último recurso)
 
 campos:
   # IDs de campos personalizados. Usa "Detectar campos" en la app para encontrarlos.

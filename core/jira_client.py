@@ -10,6 +10,21 @@ import time
 
 import requests
 
+try:  # Usa los certificados de Windows/macOS (proxies corporativos, CA internas)
+    import truststore
+    truststore.inject_into_ssl()
+except ImportError:  # sin truststore se usa el bundle de certifi
+    pass
+
+SSL_AYUDA = (
+    "Error de certificado SSL al conectar con Jira. Suele pasar en redes corporativas "
+    "(proxy con inspección SSL) o con Jira Server con certificado propio. Soluciones:\n"
+    "  1) Instala truststore para usar los certificados de Windows: "
+    ".venv\\Scripts\\python -m pip install truststore\n"
+    "  2) O en config.yaml pon  verificar_ssl: C:/ruta/a/ca_empresa.pem\n"
+    "  3) Último recurso (inseguro): verificar_ssl: false"
+)
+
 BASE_FIELDS = [
     "summary", "status", "issuetype", "assignee", "reporter", "priority",
     "components", "labels", "created", "updated", "resolutiondate", "parent",
@@ -22,7 +37,7 @@ class JiraError(RuntimeError):
 
 class JiraClient:
     def __init__(self, url: str, email: str, token: str, tipo: str = "cloud",
-                 verify_ssl: bool = True, timeout: int = 60):
+                 verify_ssl: bool | str = True, timeout: int = 60):
         if not url or not token:
             raise JiraError("Faltan credenciales: JIRA_URL y JIRA_TOKEN son obligatorios (.env o Configuración).")
         self.url = url.rstrip("/")
@@ -40,7 +55,10 @@ class JiraClient:
     def _req(self, method: str, path: str, **kw):
         url = f"{self.url}{path}"
         for intento in range(5):
-            r = self.s.request(method, url, timeout=self.timeout, **kw)
+            try:
+                r = self.s.request(method, url, timeout=self.timeout, **kw)
+            except requests.exceptions.SSLError as e:
+                raise JiraError(f"{SSL_AYUDA}\n\nDetalle: {e}") from e
             if r.status_code == 429:  # rate limit
                 time.sleep(int(r.headers.get("Retry-After", 2 + intento * 2)))
                 continue

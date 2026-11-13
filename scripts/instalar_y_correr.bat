@@ -5,8 +5,9 @@ if not exist .venv (
     echo Creando entorno virtual...
     python -m venv .venv
     .venv\Scripts\python -m pip install --upgrade pip
-    .venv\Scripts\python -m pip install -r requirements.txt
 )
+REM Siempre instala lo que falte de requirements.txt (rápido si ya está todo)
+.venv\Scripts\python -m pip install -q -r requirements.txt
 if not exist .env copy .env.example .env >nul
 echo.
 echo Abre en esta compu:      http://localhost:8501
