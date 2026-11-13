@@ -1,0 +1,104 @@
+# =====================================================================
+#  CONFIGURACIÓN DEL REPORTE DE SPRINT
+#  Todo esto también se puede editar desde la app (pestaña ⚙️ Configuración).
+#  Las credenciales NO van aquí: van en el archivo .env (ver .env.example).
+# =====================================================================
+
+app:
+  titulo: "Sprint Report"
+  equipo: "Mi Equipo"
+  carpeta_datos: "data"          # snapshots, notas de blockers y exportes
+
+jira:
+  tipo: cloud                    # cloud (atlassian.net) | server (Server / Data Center)
+  # Opción A: el número del filtro (lo que va al final del link ...?filter=12345)
+  #           También puedes pegar el link completo, se extrae el número solo.
+  filtro_id: ""
+  # Opción B: JQL directo. Si está lleno, tiene prioridad sobre filtro_id.
+  #           Puedes usar {sprint} como comodín, ej: sprint = "{sprint}"
+  jql: ""
+  page_size: 100
+  timeout_seg: 60
+  verificar_ssl: true            # pon false solo si tu Jira interno usa certificado propio
+
+campos:
+  # IDs de campos personalizados. Usa "Detectar campos" en la app para encontrarlos.
+  story_points: customfield_10016   # Cloud suele ser 10016 ó 10026; Server suele ser 10002
+  sprint: customfield_10020         # Cloud suele ser 10020; Server suele ser 10007 ó 10104
+  flagged: customfield_10021        # "Flagged / Impediment" (opcional)
+  # Campos opcionales para el dashboard de blockers. Si se dejan vacíos,
+  # se llenan a mano en la app (se guardan en data/notas_blockers.csv).
+  razon_bloqueo: ""
+  equipo_responsable: ""
+  eta: ""
+  proxima_accion: ""
+
+# Cada estado de Jira se agrupa en una "categoría" del reporte.
+# Las comparaciones no distinguen mayúsculas/minúsculas.
+# Un estado que no esté en la lista se asigna según su statusCategory de Jira
+# (To Do / In Progress / Done).
+mapeo_estados:
+  To Do: [To Do, Open, Backlog, Selected for Development, New, Por hacer]
+  In Progress: [In Progress, In Development, Code Review, In Review, En curso]
+  Verifying: [Verifying, In QA, QA, Testing, In Test]
+  Ready for Acceptance: [Ready for Acceptance, Ready for UAT, Acceptance]
+  Done: [Done, Closed, Resolved, Accepted, Finalizado, Listo]
+  Blocked: [Blocked, On Hold, Impeded, Bloqueado]
+
+orden_categorias: [To Do, In Progress, Verifying, Ready for Acceptance, Done, Blocked]
+
+bloqueo:
+  por_estado: true               # categoría "Blocked" = bloqueado
+  por_flag: true                 # campo flagged con valor = bloqueado
+  labels: [blocked, Blocked, bloqueado]   # cualquiera de estos labels = bloqueado
+
+componentes:
+  fuente: components             # components | labels | campo
+  campo: ""                      # si fuente = campo, el customfield_xxxxx
+  valores: [Automation, Framework]
+  sin_componente: "Otro"
+
+metricas:
+  unidad: puntos                 # puntos | tickets  (unidad principal de las fórmulas)
+  categorias_entregado: [Done]   # qué cuenta como "Delivered" (Say/Do)
+  categorias_ingenieria: [Done, Ready for Acceptance, Verifying]  # "Engineering delivered"
+  tipos_excluidos: [Sub-task, Subtask, Sub-tarea, Subtarea, Epic]
+  meta_say_do: 0.80
+  meta_ingenieria: 0.90
+
+# ---------------------------------------------------------------------
+# FÓRMULAS (editables). Variables disponibles (en la unidad principal):
+#   committed, delivered, engineering_done, carry_over, carry_over_committed,
+#   added, added_delivered, removed, blocked, blocked_start, total_end, carry_in
+# Cada una existe también como _pts (puntos) y _n (número de tickets),
+#   ej. delivered_n / committed_n
+# Funciones permitidas: min, max, abs, round. Si se divide entre 0 = vacío.
+# formato: pct | num | int
+# ---------------------------------------------------------------------
+formulas:
+  - clave: say_do_ratio
+    nombre: "Say/Do Ratio"
+    expresion: "delivered / committed"
+    formato: pct
+  - clave: engineering_delivery_ratio
+    nombre: "Engineering Delivery Ratio"
+    expresion: "engineering_done / committed"
+    formato: pct
+  - clave: scope_change
+    nombre: "Cambio de alcance"
+    expresion: "(added - removed) / committed"
+    formato: pct
+  - clave: carry_over_rate
+    nombre: "Carry Over %"
+    expresion: "carry_over_committed / committed"
+    formato: pct
+  - clave: total_completion
+    nombre: "Completado total (incl. agregado)"
+    expresion: "(delivered + added_delivered) / total_end"
+    formato: pct
+
+horario:
+  # Sólo informativo para la app; la programación real se hace con
+  # scripts/programar_windows.ps1 o cron (ver README).
+  inicio: "Martes 09:00"
+  cierre: "Martes 17:30"

@@ -1,0 +1,4 @@
+# Linux / Mac: ejecuta `crontab -e` y pega estas líneas (ajusta la ruta).
+# min hora dia mes dia_semana(2=martes)
+0  9  * * 2  cd /ruta/a/sprint_reports && .venv/bin/python extract.py inicio
+30 17 * * 2  cd /ruta/a/sprint_reports && .venv/bin/python extract.py cierre
