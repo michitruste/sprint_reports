@@ -1,0 +1,11 @@
+# Configuración de Streamlit para esta app (se aplica a cualquier forma de arrancarla,
+# incluido `streamlit run app.py` a mano).
+
+[browser]
+# No enviar estadísticas de uso / telemetría a Streamlit.
+gatherUsageStats = false
+
+[client]
+# Barra superior mínima: oculta el botón "Deploy" y las opciones de desarrollador
+# (y los enlaces de ayuda/reporte de Streamlit del menú).
+toolbarMode = "minimal"

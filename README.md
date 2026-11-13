@@ -129,6 +129,7 @@ app.py               app web (Streamlit)
 extract.py           extracción por consola / programada
 config.yaml          configuración (editable desde la app)
 .env                 credenciales (crear desde .env.example)
+.streamlit/          config de Streamlit: sin botón Deploy y sin envío de estadísticas
 core/                jira_client, snapshots, metrics, export, demo
 scripts/             instalar, programar en Windows/cron
 data/                snapshots, powerbi, reportes, logs (se crea solo)
