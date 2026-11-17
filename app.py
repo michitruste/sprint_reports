@@ -14,8 +14,8 @@ import streamlit as st
 import yaml
 
 from core import demo
-from core.config import (build_jql, load_config, load_env, parse_filter_id, save_config,
-                         save_env, data_dir, BASE_DIR)
+from core.config import (build_jql, load_config, load_env, normaliza_sprint, parse_filter_id, save_config,
+                         save_env, data_dir, BASE_DIR, PATRON_SPRINT_DEFAULT)
 from core.export import export_powerbi, to_excel, to_html
 from core.metrics import (SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO, SEGMENTOS, VARIABLES,
                           build_report, eval_all, format_value, history)
@@ -216,20 +216,25 @@ def pagina_reporte():
 
     # ---------------------------------------------------------------- 1
     with tabs[0]:
-        k = st.columns(4)
         def resultado(col, label, value, delta=None):  # tarjeta que depende del cierre
             if sin_cierre:
                 col.metric(label, "—", AL_CIERRE, delta_color="off", delta_arrow="off")
             else:
                 col.metric(label, value, delta)
         sd, er = s["say_do_ratio"], s["engineering_delivery_ratio"]
+        k = st.columns(5)
         k[0].metric("Total committed", f"{s['committed']} tickets")
-        resultado(k[1], "Delivered", f"{s['delivered']} tickets")
-        resultado(k[2], "Say/Do ratio", pct(sd),
+        k[1].metric("Carry over traído", f"{s['carry_in']} tickets",
+                    f"{s['carry_in'] / s['committed']:.0%} del compromiso" if s["committed"] else None,
+                    delta_color="off", delta_arrow="off",
+                    help="Tickets del compromiso que ya estuvieron en sprints anteriores (campo Sprint de Jira). "
+                         "El detalle está en la pestaña 5 · Carry over.")
+        resultado(k[2], "Delivered", f"{s['delivered']} tickets")
+        resultado(k[3], "Say/Do ratio", pct(sd),
                   None if sd is None else f"{(sd - m.get('meta_say_do', .8)) * 100:+.1f} pp vs meta")
-        resultado(k[3], "Engineering delivery ratio", pct(er),
+        resultado(k[4], "Engineering delivery ratio", pct(er),
                   None if er is None else f"{(er - m.get('meta_ingenieria', .9)) * 100:+.1f} pp vs meta")
-        k = st.columns(4)
+        k = st.columns(5)
         resultado(k[0], "Carry over", f"{s['carry_over']} tickets")
         resultado(k[1], "Added scope", f"{s['added']} tickets")
         resultado(k[2], "Removido del sprint", f"{s['removed']} tickets")
@@ -339,10 +344,11 @@ def pagina_reporte():
         if sin_cierre:
             st.info("El carry over se calcula al **cierre** del sprint: son los tickets que siguen en el sprint "
                     "sin llegar a Done. Con un snapshot **intermedio** puedes ver cómo va a la fecha.", icon="⏳")
-            st.metric("Ya venían arrastrados de sprints anteriores", f"{s['carry_in']} tickets",
-                      help="Tickets del inicio que ya estuvieron en otro sprint (según el campo Sprint de Jira).")
+            carry_in_tabla(rep["carry_in"], s)
         else:
             carry_over_tab(co, s, intermedio)
+            with st.expander(f"Carry over traído de sprints anteriores ({s['carry_in']} tickets)"):
+                carry_in_tabla(rep["carry_in"], s)
 
     # ------------------------------------------------------------ histórico
     with tabs[5]:
@@ -356,6 +362,22 @@ def pagina_reporte():
                                                  "categoria_ini", "categoria_fin",
                                                  "resultado", "num_sprints"]]
         st.dataframe(vista, hide_index=True, use_container_width=True)
+
+
+def carry_in_tabla(ci: pd.DataFrame, s: dict):
+    """Tickets del compromiso que ya venían de sprints anteriores (tabla tipo blockers)."""
+    k = st.columns(4)
+    k[0].metric("Carry over traído", f"{len(ci)} tickets",
+                help="Tickets del compromiso que ya estuvieron en otro sprint (según el campo Sprint de Jira).")
+    k[1].metric("% del compromiso", pct(len(ci) / s["committed"]) if s["committed"] else "—")
+    k[2].metric("Arrastrados 3+ sprints", int((ci["Sprints arrastrado"] >= 3).sum()) if len(ci) else 0)
+    k[3].metric("Bloqueados al inicio", int((ci["Bloqueado al inicio"] == "Sí").sum()) if len(ci) else 0)
+    if ci.empty:
+        st.success("Ningún ticket del compromiso viene de sprints anteriores 🎉")
+        return
+    st.dataframe(ci, hide_index=True, use_container_width=True,
+                 column_config={"Resumen": st.column_config.TextColumn(width="large"),
+                                "Sprints anteriores": st.column_config.TextColumn(width="medium")})
 
 
 def carry_over_tab(co: pd.DataFrame, s: dict, intermedio: bool):
@@ -487,6 +509,9 @@ def selector_sprint() -> str | None:
     elegido = st.selectbox("Sprint", list(opciones), index=default,
                            help="Sale del campo Sprint de los tickets de tu filtro en Jira. "
                                 "Usa el mismo sprint en el inicio y en el cierre.")
+    originales = next((s.get("originales", []) for s in jira if s["name"] == opciones[elegido]), [])
+    if any(o != opciones[elegido] for o in originales):
+        st.caption("En Jira: " + " · ".join(originales))
     if aviso:
         st.caption(f"⚠️ {aviso}")
     if jira and st.button("🔄 Actualizar lista de sprints", key="refrescar_sprints"):
@@ -785,9 +810,17 @@ def pagina_config():
         h = c.setdefault("horario", {})
         hi = st.text_input("Horario de inicio (informativo)", h.get("inicio", "Martes 09:00"))
         hc = st.text_input("Horario de cierre (informativo)", h.get("cierre", "Martes 17:30"))
+        sp = c.setdefault("sprints", {})
+        patron = st.text_input("Patrón del nombre de sprint (regex)", sp.get("patron", PATRON_SPRINT_DEFAULT),
+                               help="Saca el nombre limpio del campo Sprint de Jira, ej. 'QA - PI34.1 Automation' "
+                                    "→ 'PI34.1'. Vacío = usar el nombre completo de Jira.")
+        prueba = st.text_input("Probar con un nombre de Jira", placeholder="QA - PI34.1 Automation")
+        if prueba:
+            st.caption(f"→ **{normaliza_sprint(prueba, {'sprints': {'patron': patron}})}**")
         if st.button("💾 Guardar general", type="primary"):
             ap.update(titulo=titulo, equipo=equipo)
             h.update(inicio=hi, cierre=hc)
+            sp.update(patron=patron.strip())
             guardar(c)
 
     # -------------------------------------------------------------- yaml

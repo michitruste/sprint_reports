@@ -110,6 +110,10 @@ formulas:
   nombre: Completado total (incl. agregado)
   expresion: (delivered + added_delivered) / total_end
   formato: pct
+sprints:
+  # Regex que saca el nombre "limpio" del sprint del campo Sprint de Jira
+  # (ej. "QA - PI34.1 Automation" -> "PI34.1"). Si no coincide se usa el nombre completo.
+  patron: 'PI\s*\d+\.\d+'
 horario:
   inicio: Martes 09:00
   cierre: Martes 17:30

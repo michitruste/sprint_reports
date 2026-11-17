@@ -23,6 +23,8 @@ import operator as op
 
 import pandas as pd
 
+from .config import normaliza_sprint
+
 VARIABLES = ["committed", "delivered", "engineering_done", "carry_over", "carry_over_committed",
              "added", "added_delivered", "removed", "blocked", "blocked_start", "total_end", "carry_in"]
 
@@ -108,7 +110,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
 
     s = _filtra(start, cfg)
     e = _filtra(end, cfg)
-    cols = ["key", "summary", "issue_type", "status", "categoria", "assignee",
+    cols = ["key", "summary", "issue_type", "status", "categoria", "assignee", "reporter", "sprints",
             "componente", "num_sprints", "bloqueado", "bloqueado_desde", "dias_bloqueado",
             "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority"]
     s = s[[c for c in cols if c in s.columns]].add_suffix("_ini").rename(columns={"key_ini": "key"})
@@ -119,9 +121,12 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     d["en_cierre"] = d["_merge"].isin(["both", "right_only"])
     d = d.drop(columns="_merge")
     # campos "actuales": del cierre si existe, si no del inicio
-    for c in ["summary", "issue_type", "status", "categoria", "assignee", "componente",
+    for c in ["summary", "issue_type", "status", "categoria", "assignee", "reporter", "componente",
               "num_sprints", "priority", "labels"]:
-        d[c] = d[f"{c}_fin"].where(d["en_cierre"], d[f"{c}_ini"])
+        if f"{c}_fin" in d:  # snapshots muy viejos pueden no traer alguna columna
+            d[c] = d[f"{c}_fin"].where(d["en_cierre"], d[f"{c}_ini"])
+        else:
+            d[c] = ""
     d["bloqueado_ini"] = d["bloqueado_ini"].fillna(False).astype(bool)
     d["bloqueado_fin"] = d["bloqueado_fin"].fillna(False).astype(bool)
 
@@ -266,8 +271,8 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
     def texto(col):  # snapshots viejos no traen algunas columnas
         return b[col].fillna("").astype(str) if col in b else pd.Series("", index=b.index)
     blockers = pd.DataFrame({
-        "Ticket": b["key"], "Resumen": b["summary"], "Owner": b["assignee"],
-        "Component": b["componente"], "Estado": b["status"],
+        "Ticket": b["key"], "Resumen": b["summary"], "Assignee": b["assignee"],
+        "Reporter": b["reporter"].fillna(""), "Component": b["componente"], "Estado": b["status"],
         "Fecha de bloqueo": b["bloqueado_desde_fin"].fillna("").astype(str).str[:10],
         "Días bloqueado": pd.to_numeric(b["dias_bloqueado_fin"], errors="coerce").astype("Int64"),
         "Último comentario": texto("ultimo_comentario_fin"),
@@ -290,9 +295,30 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
     if sin_cierre:
         carry = carry.iloc[0:0]
 
+    sprint_actual = normaliza_sprint(start["sprint"].iloc[0], cfg) if "sprint" in start and len(start) else ""
+
+    # --- carry over traído: tickets del compromiso que ya estuvieron en sprints anteriores
+    def anteriores(txt):
+        vistos = []
+        for x in str(txt or "").split(";"):
+            n = normaliza_sprint(x, cfg)
+            if n and n != sprint_actual and n not in vistos:
+                vistos.append(n)
+        return " → ".join(vistos)
+    ci = d[d["f_carry_in"]]
+    carry_in = pd.DataFrame({
+        "Ticket": ci["key"], "Resumen": ci["summary"], "Assignee": ci["assignee_ini"].fillna(""),
+        "Reporter": ci["reporter_ini"].fillna("") if "reporter_ini" in ci else "",
+        "Component": ci["componente_ini"], "Estado al inicio": ci["status_ini"],
+        "Sprints arrastrado": pd.to_numeric(ci["num_sprints_ini"], errors="coerce").fillna(1).astype(int),
+        "Sprints anteriores": (ci["sprints_ini"] if "sprints_ini" in ci else pd.Series("", index=ci.index))
+        .map(anteriores),
+        "Bloqueado al inicio": ci["bloqueado_ini"].map({True: "Sí", False: ""}),
+    }).sort_values(["Sprints arrastrado", "Ticket"], ascending=[False, True]).reset_index(drop=True)
+
     summary = {
         "sin_cierre": sin_cierre,
-        "sprint": str(start["sprint"].iloc[0]) if "sprint" in start and len(start) else "",
+        "sprint": sprint_actual,
         "inicio_ts": str(start["snapshot_ts"].iloc[0]) if "snapshot_ts" in start and len(start) else "",
         "cierre_ts": str(end["snapshot_ts"].iloc[0]) if "snapshot_ts" in end and len(end) else "",
         "cierre_tipo": str(end["snapshot_tipo"].iloc[0]) if "snapshot_tipo" in end and len(end) else "",
@@ -301,7 +327,8 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         "engineering_delivery_ratio": fx.get("engineering_delivery_ratio"),
     }
     return {"summary": summary, "formulas": formulas, "detalle": d, "composicion": composicion, "estados": status,
-            "flujo": flujo, "componentes": componentes, "blockers": blockers, "carry_over": carry}
+            "flujo": flujo, "componentes": componentes, "blockers": blockers, "carry_over": carry,
+            "carry_in": carry_in}
 
 
 # ------------------------------------------------------------------ histórico

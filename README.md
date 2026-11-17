@@ -6,8 +6,9 @@ las compara y genera el reporte de 5 páginas:
 1. **Sprint Summary** — committed, delivered, Say/Do, Engineering delivery, carry over, added scope, blocked
 2. **Breakdown por estado** — To Do, In Progress, Verifying, Ready for Acceptance, Done, Blocked (inicio vs cierre + flujo)
 3. **Breakdown por componente** — Automation, Framework (o los que configures)
-4. **Dashboard de blockers** — ticket, owner, componente, fecha de bloqueo, días bloqueado, último comentario y su fecha, razón, equipo, ETA, próxima acción
-5. **Carry over analysis** — por motivo, componente y cuántos sprints lleva arrastrado
+4. **Dashboard de blockers** — ticket, assignee, reporter, componente, fecha de bloqueo, días bloqueado, último comentario y su fecha, razón, equipo, ETA, próxima acción
+5. **Carry over analysis** — por motivo, componente y cuántos sprints lleva arrastrado; además, el carry over
+   *traído* (tickets del compromiso que ya venían de sprints anteriores), visible desde el snapshot de inicio
 
 Además: histórico de sprints, detalle por ticket, exportes **HTML / Excel / CSV** y CSV listos para **Power BI**.
 
@@ -64,6 +65,8 @@ python extract.py reporte       # sólo regenera Power BI + HTML
 El nombre del sprint se detecta del campo Sprint (sprint activo). Si prefieres fijarlo: `--sprint "QA Sprint 42"`.
 En la app se elige de una **lista de sprints sacada de Jira** (campo Sprint de los tickets del filtro; el activo viene
 preseleccionado). Si tu JQL usa `{sprint}` la lista no se puede consultar y se escribe el nombre.
+Los nombres se **normalizan** con un patrón (por defecto `PI\s*\d+\.\d+`): `QA - PI34.1 Automation` → `PI34.1`.
+Se cambia en Configuración → General (`sprints.patron` en config.yaml).
 
 **Importante:** si tu filtro usa `sprint in openSprints()`, corre el **cierre antes de cerrar el sprint en Jira**.
 Alternativa robusta: JQL `project = QA AND sprint = "{sprint}"` y pasar `--sprint`.

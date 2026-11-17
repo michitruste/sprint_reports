@@ -98,6 +98,25 @@ def build_jql(cfg: dict, sprint: str | None = None) -> str:
     return f"filter = {fid}"
 
 
+PATRON_SPRINT_DEFAULT = r"PI\s*\d+\.\d+"
+
+
+def normaliza_sprint(nombre, cfg: dict) -> str:
+    """Deja sólo la parte que identifica al sprint (ej. "QA - PI34.1 Automation" -> "PI34.1").
+
+    El patrón (regex) se configura en sprints.patron; si no coincide se usa el nombre tal cual.
+    """
+    nombre = str(nombre or "").strip()
+    patron = (cfg.get("sprints", {}) or {}).get("patron", PATRON_SPRINT_DEFAULT)
+    if not nombre or not patron:
+        return nombre
+    try:
+        m = re.search(patron, nombre, re.IGNORECASE)
+    except re.error:
+        return nombre
+    return re.sub(r"\s+", "", m.group(0)).upper() if m else nombre
+
+
 def status_lookup(cfg: dict) -> dict:
     """{'in qa': 'Verifying', ...} en minúsculas."""
     out = {}

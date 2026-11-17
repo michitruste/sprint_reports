@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .config import build_jql, data_dir, load_env, status_lookup
+from .config import build_jql, data_dir, load_env, normaliza_sprint, status_lookup
 from .jira_client import BASE_FIELDS, JiraClient
 
 TIPOS = ["inicio", "cierre", "intermedio"]
@@ -197,7 +197,8 @@ ORDEN_ESTADO_SPRINT = {"active": 0, "future": 1, "closed": 2}
 def sprints_en_filtro(cfg: dict, client: JiraClient | None = None) -> list[dict]:
     """Sprints que aparecen en el campo Sprint de los tickets del filtro/JQL.
 
-    Devuelve [{id, name, state}] sin repetir: activos primero, luego futuros y cerrados,
+    Devuelve [{id, name, state, originales}] sin repetir (name normalizado, originales = como
+    viene en Jira): activos primero, luego futuros y cerrados,
     cada grupo del más reciente al más viejo (id de Jira).
     Lanza ValueError si el JQL necesita {sprint} (no se puede consultar sin el nombre).
     """
@@ -207,17 +208,26 @@ def sprints_en_filtro(cfg: dict, client: JiraClient | None = None) -> list[dict]
     jql = build_jql(cfg)
     client = client or client_from_env(cfg)
     issues = client.search(jql, [campo], int(cfg.get("jira", {}).get("page_size", 100)))
-    vistos: dict[str, dict] = {}
-    for it in issues:
-        for s in parse_sprints((it.get("fields") or {}).get(campo)):
-            if s["name"]:
-                vistos[s["name"]] = s
-
     def _id(s):
         try:
             return int(s["id"] or 0)
         except (TypeError, ValueError):
             return 0
+
+    # se agrupa por nombre normalizado ("QA PI34.1" y "PI34.1 Automation" -> "PI34.1")
+    vistos: dict[str, dict] = {}
+    for it in issues:
+        for s in parse_sprints((it.get("fields") or {}).get(campo)):
+            if not s["name"]:
+                continue
+            nombre = normaliza_sprint(s["name"], cfg)
+            v = vistos.setdefault(nombre, {"id": s["id"], "name": nombre, "state": s["state"], "originales": []})
+            if s["name"] not in v["originales"]:
+                v["originales"].append(s["name"])
+            if ORDEN_ESTADO_SPRINT.get(s["state"], 3) < ORDEN_ESTADO_SPRINT.get(v["state"], 3):
+                v["state"] = s["state"]  # si alguna variante está activa, el sprint está activo
+            if _id(s) > _id(v):
+                v["id"] = s["id"]
     return sorted(vistos.values(), key=lambda s: (ORDEN_ESTADO_SPRINT.get(s["state"], 3), -_id(s)))
 
 
@@ -268,9 +278,10 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
     df = add_days_blocked(df, ts)
 
     if not sprint:
-        nombres = [s for s in df["sprint_actual"] if s]
+        nombres = [normaliza_sprint(s, cfg) for s in df["sprint_actual"] if s]
         sprint = Counter(nombres).most_common(1)[0][0] if nombres else f"Sprint_{ts:%Y%m%d}"
         log(f"Sprint detectado: {sprint}")
+    sprint = normaliza_sprint(sprint, cfg)  # "QA - PI34.1 Automation" -> "PI34.1"
     path = save_snapshot(df, cfg, sprint, tipo, ts)
     log(f"Snapshot guardado en {path}")
     return df, path
@@ -313,7 +324,8 @@ def list_snapshots(cfg: dict) -> pd.DataFrame:
             sprint, ts = p.parent.name, ""
         tipo = p.stem.split("_")[0]
         n = sum(1 for _ in open(p, encoding="utf-8-sig")) - 1
-        rows.append({"sprint": sprint, "tipo": tipo, "fecha": ts, "tickets": n, "archivo": str(p)})
+        # normalizado: snapshots viejos con el nombre largo se juntan con los nuevos del mismo sprint
+        rows.append({"sprint": normaliza_sprint(sprint, cfg), "tipo": tipo, "fecha": ts, "tickets": n, "archivo": str(p)})
     df = pd.DataFrame(rows, columns=["sprint", "tipo", "fecha", "tickets", "archivo"])
     return df.sort_values(["fecha"], ascending=False) if len(df) else df
 

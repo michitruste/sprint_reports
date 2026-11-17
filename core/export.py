@@ -7,7 +7,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from .config import data_dir
+from .config import data_dir, normaliza_sprint
 from .metrics import (SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO, SEGMENTOS, build_report,
                       format_value, history)
 from .snapshots import list_snapshots, load_notes, load_snapshot
@@ -31,8 +31,9 @@ def export_powerbi(cfg: dict) -> list[str]:
         return []
     notes = load_notes(cfg)
 
-    pd.concat([load_snapshot(p) for p in lst["archivo"]], ignore_index=True) \
-        .to_csv(out / "snapshots.csv", index=False, encoding="utf-8-sig")
+    todos = pd.concat([load_snapshot(p) for p in lst["archivo"]], ignore_index=True)
+    todos["sprint"] = todos["sprint"].map(lambda x: normaliza_sprint(x, cfg))
+    todos.to_csv(out / "snapshots.csv", index=False, encoding="utf-8-sig")
 
     detalles, blockers, carry = [], [], []
     for sprint, g in lst.groupby("sprint"):
@@ -84,6 +85,7 @@ def to_excel(rep: dict) -> bytes:
         rep["componentes"].to_excel(xw, sheet_name="3 Por componente", index=False)
         rep["blockers"].to_excel(xw, sheet_name="4 Blockers", index=False)
         rep["carry_over"].to_excel(xw, sheet_name="5 Carry over", index=False)
+        rep["carry_in"].to_excel(xw, sheet_name="5b Carry over traído", index=False)
         rep["detalle"][["key", "summary", "issue_type", "componente", "assignee", "categoria_ini",
                         "categoria_fin", "resultado"]] \
             .to_excel(xw, sheet_name="Detalle", index=False)
@@ -187,6 +189,8 @@ def to_html(rep: dict, cfg: dict) -> str:
 
     kpis = "".join([
         kpi("Total committed", f"{s['committed']} {u}"),
+        kpi("Carry over traído", f"{s['carry_in']} {u}",
+            f"{s['carry_in'] / s['committed']:.0%} del compromiso" if s["committed"] else ""),
         res("Delivered", f"{s['delivered']} {u}"),
         res("Say/Do ratio", format_value(s["say_do_ratio"], "pct"),
             f"meta {m.get('meta_say_do', 0.8) * 100:.0f}%", meta(s["say_do_ratio"], m.get("meta_say_do", .8))),
@@ -284,4 +288,6 @@ Generado {datetime.now():%Y-%m-%d %H:%M} · Unidad: tickets</div>
 <div class="grid2"><div><h3 class="muted" style="font-size:14px">Por motivo</h3>{co_bars}</div>
 <div><h3 class="muted" style="font-size:14px">Por componente</h3>{_bars([(k, [v]) for k, v in co.groupby('Component')['Ticket'].count().items()], ['Tickets']) if len(co) else ''}</div></div>
 <div class="scroll" style="margin-top:12px">{_table(co)}</div>
+<h3 class="muted" style="font-size:14px;margin-top:18px">Carry over traído de sprints anteriores ({len(rep['carry_in'])} tickets)</h3>
+<div class="scroll">{_table(rep['carry_in'])}</div>
 </div></body></html>"""
