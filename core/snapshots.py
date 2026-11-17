@@ -191,6 +191,36 @@ def client_from_env(cfg: dict) -> JiraClient:
                       timeout=int(j.get("timeout_seg", 60)))
 
 
+ORDEN_ESTADO_SPRINT = {"active": 0, "future": 1, "closed": 2}
+
+
+def sprints_en_filtro(cfg: dict, client: JiraClient | None = None) -> list[dict]:
+    """Sprints que aparecen en el campo Sprint de los tickets del filtro/JQL.
+
+    Devuelve [{id, name, state}] sin repetir: activos primero, luego futuros y cerrados,
+    cada grupo del más reciente al más viejo (id de Jira).
+    Lanza ValueError si el JQL necesita {sprint} (no se puede consultar sin el nombre).
+    """
+    campo = cfg.get("campos", {}).get("sprint")
+    if not campo:
+        raise ValueError("Configura el ID del campo Sprint en ⚙️ Configuración → Campos.")
+    jql = build_jql(cfg)
+    client = client or client_from_env(cfg)
+    issues = client.search(jql, [campo], int(cfg.get("jira", {}).get("page_size", 100)))
+    vistos: dict[str, dict] = {}
+    for it in issues:
+        for s in parse_sprints((it.get("fields") or {}).get(campo)):
+            if s["name"]:
+                vistos[s["name"]] = s
+
+    def _id(s):
+        try:
+            return int(s["id"] or 0)
+        except (TypeError, ValueError):
+            return 0
+    return sorted(vistos.values(), key=lambda s: (ORDEN_ESTADO_SPRINT.get(s["state"], 3), -_id(s)))
+
+
 def requested_fields(cfg: dict) -> list[str]:
     f = cfg.get("campos", {})
     extra = [f.get(k) for k in ("sprint", "flagged", "razon_bloqueo",

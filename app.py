@@ -20,7 +20,7 @@ from core.export import export_powerbi, to_excel, to_html
 from core.metrics import (SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO, SEGMENTOS, VARIABLES,
                           build_report, eval_all, format_value, history)
 from core.snapshots import (extract, client_from_env, list_snapshots, load_notes, load_snapshot,
-                            normalize, save_notes, NOTAS_COLS)
+                            normalize, save_notes, sprints_en_filtro, NOTAS_COLS)
 
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 
@@ -60,12 +60,13 @@ def bar_chart(categories, series: dict, horizontal=False, height=340, unit=""):
                       legend=dict(orientation="h", y=1.12, x=0),
                       plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)")
     grid = dict(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False)
-    fig.update_xaxes(**(grid if horizontal else {"showgrid": False}))
-    fig.update_yaxes(**({"showgrid": False, "autorange": "reversed"} if horizontal else grid))
+    # type=category: nombres como "31.3" no se deben leer como números
+    fig.update_xaxes(**(grid if horizontal else {"showgrid": False, "type": "category"}))
+    fig.update_yaxes(**({"showgrid": False, "autorange": "reversed", "type": "category"} if horizontal else grid))
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
 
-def compromiso_chart(comp: pd.DataFrame):
+def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True):
     """Barra apilada: lo comprometido (y lo agregado) partido según cómo terminó cada ticket.
 
     Así se ve que Delivered y Engineering done son *partes* de Committed, no barras aparte.
@@ -98,7 +99,7 @@ def compromiso_chart(comp: pd.DataFrame):
             hovertemplate=f"%{{y}}<br><b>{sg}</b>: %{{x}} tickets (%{{customdata[0]}})<extra></extra>")
 
     # corchetes sobre la barra de lo comprometido (fila 0 del eje)
-    if "Comprometido" in grupos:
+    if corchetes and "Comprometido" in grupos:
         c = comp[comp["grupo"] == "Comprometido"].set_index("segmento")["tickets"]
         entregado, eng = int(c[SEG_ENTREGADO]), int(c[SEG_ENTREGADO] + c[SEG_INGENIERIA])
         carry_fin = int(tot["Comprometido"] - c[SEG_REMOVIDO])
@@ -185,13 +186,21 @@ def pagina_reporte():
     rep = build_report(start, end, cfg, notes)
     s = rep["summary"]
     m = cfg.get("metricas", {})
+    sin_cierre = s["sin_cierre"]
+    intermedio = not sin_cierre and s["cierre_tipo"] == "intermedio"
+    AL_CIERRE = "se calcula al cierre"
 
     # ---- encabezado + descargas
     c1, c2 = st.columns([3, 2])
     c1.title(f"{s['sprint']}")
-    c1.caption(f"Inicio: {s['inicio_ts']} · Cierre: {s['cierre_ts']} ({s['cierre_tipo']}) · Unidad: tickets")
-    if end is None or s["cierre_tipo"] != "cierre":
-        c1.warning("Reporte parcial: no hay snapshot de **cierre** seleccionado.", icon="⏳")
+    if sin_cierre:
+        c1.caption(f"Inicio: {s['inicio_ts']} · Unidad: tickets")
+        c1.info("Sólo hay snapshot de **inicio**: se muestra el compromiso. Delivered, carry over y Say/Do "
+                "se calculan con el snapshot de **cierre** (o uno **intermedio** para ver el avance).", icon="⏳")
+    else:
+        c1.caption(f"Inicio: {s['inicio_ts']} · Cierre: {s['cierre_ts']} ({s['cierre_tipo']}) · Unidad: tickets")
+    if intermedio:
+        c1.warning("Reporte **a la fecha** (snapshot intermedio): los resultados son parciales.", icon="⏳")
     with c2:
         d1, d2, d3 = st.columns(3)
         nombre = f"sprint_report_{s['sprint']}".replace(" ", "_")
@@ -208,24 +217,37 @@ def pagina_reporte():
     # ---------------------------------------------------------------- 1
     with tabs[0]:
         k = st.columns(4)
-        k[0].metric("Total committed", f"{s['committed']} tickets")
-        k[1].metric("Delivered", f"{s['delivered']} tickets")
+        def resultado(col, label, value, delta=None):  # tarjeta que depende del cierre
+            if sin_cierre:
+                col.metric(label, "—", AL_CIERRE, delta_color="off", delta_arrow="off")
+            else:
+                col.metric(label, value, delta)
         sd, er = s["say_do_ratio"], s["engineering_delivery_ratio"]
-        k[2].metric("Say/Do ratio", pct(sd),
-                    None if sd is None else f"{(sd - m.get('meta_say_do', .8)) * 100:+.1f} pp vs meta")
-        k[3].metric("Engineering delivery ratio", pct(er),
-                    None if er is None else f"{(er - m.get('meta_ingenieria', .9)) * 100:+.1f} pp vs meta")
+        k[0].metric("Total committed", f"{s['committed']} tickets")
+        resultado(k[1], "Delivered", f"{s['delivered']} tickets")
+        resultado(k[2], "Say/Do ratio", pct(sd),
+                  None if sd is None else f"{(sd - m.get('meta_say_do', .8)) * 100:+.1f} pp vs meta")
+        resultado(k[3], "Engineering delivery ratio", pct(er),
+                  None if er is None else f"{(er - m.get('meta_ingenieria', .9)) * 100:+.1f} pp vs meta")
         k = st.columns(4)
-        k[0].metric("Carry over", f"{s['carry_over']} tickets")
-        k[1].metric("Added scope", f"{s['added']} tickets")
-        k[2].metric("Removido del sprint", f"{s['removed']} tickets")
-        k[3].metric("Blocked", f"{s['blocked']} tickets", f"{s['blocked_start']} al inicio", delta_color="off")
+        resultado(k[0], "Carry over", f"{s['carry_over']} tickets")
+        resultado(k[1], "Added scope", f"{s['added']} tickets")
+        resultado(k[2], "Removido del sprint", f"{s['removed']} tickets")
+        if sin_cierre:
+            k[3].metric("Blocked al inicio", f"{s['blocked_start']} tickets")
+        else:
+            k[3].metric("Blocked", f"{s['blocked']} tickets", f"{s['blocked_start']} al inicio", delta_color="off")
 
         a, b = st.columns([3, 2])
         with a:
-            st.subheader("Compromiso vs resultado")
-            st.caption("Cada barra es el total; los bloques muestran cómo terminó cada ticket al cierre.")
-            compromiso_chart(rep["composicion"])
+            if sin_cierre:
+                st.subheader("Estado al inicio")
+                st.caption("Cómo arranca lo comprometido. El resultado se verá con el snapshot de cierre.")
+            else:
+                st.subheader("Compromiso vs resultado")
+                st.caption("Cada barra es el total; los bloques muestran cómo "
+                           + ("va cada ticket a la fecha." if intermedio else "terminó cada ticket al cierre."))
+            compromiso_chart(rep["composicion"], corchetes=not sin_cierre)
         with b:
             st.subheader("Fórmulas")
             ftab = pd.DataFrame([{"Métrica": f["nombre"], "Valor": f["texto"],
@@ -233,28 +255,40 @@ def pagina_reporte():
             if not ftab["Error"].astype(bool).any():
                 ftab = ftab.drop(columns="Error")
             st.dataframe(ftab, hide_index=True, use_container_width=True)
-            st.caption("Edita o agrega fórmulas en ⚙️ Configuración → Métricas y fórmulas.")
-        res = rep["detalle"]["resultado"].value_counts()
-        st.caption(" · ".join(f"**{k}**: {v}" for k, v in res.items()))
+            st.caption(("Las fórmulas se calculan al cierre. " if sin_cierre else "")
+                       + "Edita o agrega fórmulas en ⚙️ Configuración → Métricas y fórmulas.")
+        if not sin_cierre:
+            res = rep["detalle"]["resultado"].value_counts()
+            st.caption(" · ".join(f"**{k}**: {v}" for k, v in res.items()))
 
     # ---------------------------------------------------------------- 2
     with tabs[1]:
         est = rep["estados"]
-        bar_chart(list(est["categoria"]), {"Inicio": list(est["tickets_inicio"]),
-                                           "Cierre": list(est["tickets_cierre"])}, unit=" tickets")
-        vista = est.assign(pct_tickets_cierre=est["pct_tickets_cierre"] * 100) \
-                   .rename(columns={"pct_tickets_cierre": "% tickets al cierre"})
-        st.dataframe(vista, hide_index=True, use_container_width=True,
-                     column_config={"% tickets al cierre": st.column_config.NumberColumn(format="%.1f%%")})
-        st.subheader("Flujo de lo comprometido")
-        st.caption("Fila = categoría al inicio · columna = categoría al cierre · valor = tickets")
-        st.dataframe(rep["flujo"], use_container_width=True)
+        if sin_cierre:
+            bar_chart(list(est["categoria"]), {"Inicio": list(est["tickets_inicio"])}, unit=" tickets")
+            st.dataframe(est[["categoria", "tickets_inicio"]], hide_index=True, use_container_width=True)
+            st.caption("La comparación inicio vs cierre y el flujo entre estados aparecen con el snapshot de cierre.")
+        else:
+            bar_chart(list(est["categoria"]), {"Inicio": list(est["tickets_inicio"]),
+                                               "Cierre": list(est["tickets_cierre"])}, unit=" tickets")
+            vista = est.assign(pct_tickets_cierre=est["pct_tickets_cierre"] * 100) \
+                       .rename(columns={"pct_tickets_cierre": "% tickets al cierre"})
+            st.dataframe(vista, hide_index=True, use_container_width=True,
+                         column_config={"% tickets al cierre": st.column_config.NumberColumn(format="%.1f%%")})
+            st.subheader("Flujo de lo comprometido")
+            st.caption("Fila = categoría al inicio · columna = categoría al cierre · valor = tickets")
+            st.dataframe(rep["flujo"], use_container_width=True)
 
     # ---------------------------------------------------------------- 3
     with tabs[2]:
         comp = rep["componentes"]
         if comp.empty:
             st.info("Sin datos de componentes.")
+        elif sin_cierre:
+            bar_chart(list(comp["componente"]), {"Committed": list(comp["committed_tickets"]),
+                                                 "Bloqueados": list(comp["blocked_tickets"])}, unit=" tickets")
+            st.dataframe(comp, hide_index=True, use_container_width=True)
+            st.caption("Say/Do, delivered y carry over por componente aparecen con el snapshot de cierre.")
         else:
             cols = st.columns(len(comp))
             for i, (_, r) in enumerate(comp.iterrows()):
@@ -302,50 +336,17 @@ def pagina_reporte():
     # ---------------------------------------------------------------- 5
     with tabs[4]:
         co = rep["carry_over"]
-        k = st.columns(4)
-        k[0].metric("Tickets en carry over", len(co))
-        k[1].metric("Del compromiso", s["carry_over_committed"])
-        k[2].metric("% del compromiso", pct(s["carry_over_committed"] / s["committed"])
-                    if s["committed"] else "—")
-        k[3].metric("Arrastrados 2+ sprints", int((co["Sprints arrastrado"] > 1).sum()) if len(co) else 0)
-        if not co.empty:
-            a, b, c = st.columns(3)
-            with a:
-                st.markdown("**Por motivo (tickets)**")
-                x = co.groupby("Motivo")["Ticket"].count().sort_values(ascending=False)
-                bar_chart(list(x.index), {"tickets": list(x.values)}, horizontal=True, height=260)
-            with b:
-                st.markdown("**Por componente (tickets)**")
-                x = co.groupby("Component")["Ticket"].count()
-                bar_chart(list(x.index), {"tickets": list(x.values)}, horizontal=True, height=260)
-            with c:
-                st.markdown("**Antigüedad (# sprints)**")
-                x = co.groupby("Sprints arrastrado")["Ticket"].count()
-                bar_chart([f"{i} sprint(s)" for i in x.index], {"tickets": list(x.values)}, height=260)
-            st.dataframe(co, hide_index=True, use_container_width=True)
+        if sin_cierre:
+            st.info("El carry over se calcula al **cierre** del sprint: son los tickets que siguen en el sprint "
+                    "sin llegar a Done. Con un snapshot **intermedio** puedes ver cómo va a la fecha.", icon="⏳")
+            st.metric("Ya venían arrastrados de sprints anteriores", f"{s['carry_in']} tickets",
+                      help="Tickets del inicio que ya estuvieron en otro sprint (según el campo Sprint de Jira).")
+        else:
+            carry_over_tab(co, s, intermedio)
 
     # ------------------------------------------------------------ histórico
     with tabs[5]:
-        h = history(cfg, lst, load_snapshot)
-        if h.empty:
-            st.info("Se necesita al menos un sprint con snapshot de inicio y de cierre.")
-        else:
-            fig = go.Figure()
-            for i, (col, name) in enumerate([("say_do_ratio", "Say/Do"),
-                                             ("engineering_delivery_ratio", "Engineering delivery")]):
-                if col in h:
-                    fig.add_scatter(x=h["sprint"], y=h[col], name=name, mode="lines+markers+text",
-                                    line=dict(color=SERIES[i], width=2), marker=dict(size=8),
-                                    text=[pct(v) for v in h[col]], textposition="top center")
-            fig.add_hline(y=m.get("meta_say_do", .8), line_dash="dot", line_color="gray",
-                          annotation_text="meta Say/Do")
-            fig.update_layout(height=360, yaxis_tickformat=".0%", margin=dict(l=10, r=10, t=30, b=10),
-                              legend=dict(orientation="h", y=1.12), plot_bgcolor="rgba(0,0,0,0)",
-                              paper_bgcolor="rgba(0,0,0,0)")
-            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-            bar_chart(list(h["sprint"]), {"Committed": list(h["committed"]), "Delivered": list(h["delivered"]),
-                                          "Carry over": list(h["carry_over"])})
-            st.dataframe(h, hide_index=True, use_container_width=True)
+        historico_tab(lst, m)
 
     # --------------------------------------------------------------- detalle
     with tabs[6]:
@@ -357,9 +358,145 @@ def pagina_reporte():
         st.dataframe(vista, hide_index=True, use_container_width=True)
 
 
+def carry_over_tab(co: pd.DataFrame, s: dict, intermedio: bool):
+    if intermedio:
+        st.caption("A la fecha (snapshot intermedio): tickets que hoy siguen sin Done.")
+    k = st.columns(4)
+    k[0].metric("Tickets en carry over", len(co))
+    k[1].metric("Del compromiso", s["carry_over_committed"])
+    k[2].metric("% del compromiso", pct(s["carry_over_committed"] / s["committed"]) if s["committed"] else "—")
+    k[3].metric("Arrastrados 2+ sprints", int((co["Sprints arrastrado"] > 1).sum()) if len(co) else 0)
+    if co.empty:
+        return
+    a, b, c = st.columns(3)
+    with a:
+        st.markdown("**Por motivo (tickets)**")
+        x = co.groupby("Motivo")["Ticket"].count().sort_values(ascending=False)
+        bar_chart(list(x.index), {"tickets": list(x.values)}, horizontal=True, height=260)
+    with b:
+        st.markdown("**Por componente (tickets)**")
+        x = co.groupby("Component")["Ticket"].count()
+        bar_chart(list(x.index), {"tickets": list(x.values)}, horizontal=True, height=260)
+    with c:
+        st.markdown("**Antigüedad (# sprints)**")
+        x = co.groupby("Sprints arrastrado")["Ticket"].count()
+        bar_chart([f"{i} sprint(s)" for i in x.index], {"tickets": list(x.values)}, height=260)
+    st.dataframe(co, hide_index=True, use_container_width=True)
+
+
+def carry_over_por_sprint_chart(h: pd.DataFrame):
+    """Carry over de cada sprint: lo que venía del compromiso + lo que venía de scope agregado."""
+    comp = list(h["carry_over_committed"])
+    agregado = [t - c for t, c in zip(h["carry_over"], comp)]
+    tasa = [c / n if n else None for c, n in zip(comp, h["committed"])]
+    try:
+        superficie = "#0e1117" if st.context.theme.type == "dark" else "#ffffff"
+    except Exception:
+        superficie = "#ffffff"
+    fig = go.Figure()
+    for name, vals, color in (("Del compromiso", comp, "#2a78d6"), ("De scope agregado", agregado, "#86b6ef")):
+        fig.add_bar(name=name, x=list(h["sprint"]), y=vals, marker=dict(color=color, line=dict(color=superficie, width=2)),
+                    hovertemplate=f"%{{x}}<br>{name}: %{{y}} tickets<extra></extra>")
+    for x, total, r in zip(h["sprint"], h["carry_over"], tasa):
+        fig.add_annotation(x=x, y=total, text=f"<b>{total}</b>" + (f" · {r:.0%} del compromiso" if r is not None else ""),
+                           showarrow=False, yshift=12, font=dict(size=12))
+    fig.update_layout(barmode="stack", height=340, bargap=0.45, margin=dict(l=10, r=10, t=40, b=10),
+                      legend=dict(orientation="h", y=1.15, x=0, traceorder="normal"), plot_bgcolor="rgba(0,0,0,0)",
+                      paper_bgcolor="rgba(0,0,0,0)")
+    fig.update_xaxes(type="category", showgrid=False)
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, title_text="tickets")
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+
+
+def historico_tab(lst: pd.DataFrame, m: dict):
+    h = history(cfg, lst, load_snapshot)
+    if h.empty:
+        st.info("Se necesita al menos un sprint con snapshot de inicio y de cierre.")
+        return
+    todos = list(h["sprint"])  # en orden cronológico
+    sel = st.multiselect("Sprints a comparar", todos, default=todos[-8:], key="hist_sprints",
+                         help="Elige qué sprints mostrar en las gráficas y la tabla de esta pestaña.")
+    h = h[h["sprint"].isin(sel)]
+    if h.empty:
+        st.info("Elige al menos un sprint.")
+        return
+
+    st.subheader("Carry over por sprint")
+    carry_over_por_sprint_chart(h)
+
+    st.subheader("Say/Do y Engineering delivery")
+    fig = go.Figure()
+    for i, (col, name) in enumerate([("say_do_ratio", "Say/Do"),
+                                     ("engineering_delivery_ratio", "Engineering delivery")]):
+        if col in h:
+            fig.add_scatter(x=h["sprint"], y=h[col], name=name, mode="lines+markers+text",
+                            line=dict(color=SERIES[i], width=2), marker=dict(size=8),
+                            text=[pct(v) for v in h[col]], textposition="top center")
+    fig.add_hline(y=m.get("meta_say_do", .8), line_dash="dot", line_color="gray",
+                  annotation_text="meta Say/Do")
+    fig.update_layout(height=360, yaxis_tickformat=".0%", margin=dict(l=10, r=10, t=30, b=10),
+                      legend=dict(orientation="h", y=1.12), plot_bgcolor="rgba(0,0,0,0)",
+                      paper_bgcolor="rgba(0,0,0,0)")
+    fig.update_xaxes(type="category")
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    st.subheader("Committed vs Delivered")
+    bar_chart(list(h["sprint"]), {"Committed": list(h["committed"]), "Delivered": list(h["delivered"]),
+                                  "Carry over": list(h["carry_over"])}, unit=" tickets")
+    st.dataframe(h, hide_index=True, use_container_width=True)
+
+
 # ========================================================================
 #  ⬇️ EXTRACCIÓN
 # ========================================================================
+@st.cache_data(ttl=600, show_spinner="Buscando sprints en Jira…")
+def _sprints_jira(cfg_yaml: str) -> list[dict]:
+    return sprints_en_filtro(yaml.safe_load(cfg_yaml))
+
+
+def selector_sprint() -> str | None:
+    """Lista de sprints sacada de Jira (campo Sprint de los tickets del filtro). None = detectar el activo."""
+    AUTO, OTRO = "🔎 Detectar el sprint activo automáticamente", "✏️ Escribir otro nombre…"
+    estado_txt = {"active": "activo", "future": "futuro", "closed": "cerrado"}
+    usa_comodin = "{sprint}" in (cfg.get("jira", {}).get("jql") or "")
+
+    jira, aviso = [], ""
+    if not env_ok():
+        aviso = "Sin credenciales: no se pueden traer los sprints de Jira."
+    elif usa_comodin:
+        aviso = "Tu JQL usa {sprint}, así que hay que elegir el sprint (no se puede consultar sin él)."
+    else:
+        try:
+            jira = _sprints_jira(yaml.safe_dump(cfg, allow_unicode=True))
+        except Exception as e:
+            aviso = f"No se pudieron traer los sprints de Jira: {e}"
+
+    opciones = {} if usa_comodin else {AUTO: None}
+    activos = []
+    for s in jira:
+        etiqueta = f"{s['name']} · {estado_txt.get(s['state'], s['state'] or '?')}"
+        opciones[etiqueta] = s["name"]
+        if s["state"] == "active":
+            activos.append(etiqueta)
+    ya = {v for v in opciones.values() if v}
+    for nombre in list_snapshots(cfg)["sprint"].drop_duplicates():  # sprints de snapshots ya guardados
+        if nombre not in ya and not str(nombre).startswith("DEMO"):
+            opciones[f"{nombre} · ya tiene snapshots"] = nombre
+    opciones[OTRO] = OTRO
+
+    default =list(opciones).index(activos[0]) if activos else 0
+    elegido = st.selectbox("Sprint", list(opciones), index=default,
+                           help="Sale del campo Sprint de los tickets de tu filtro en Jira. "
+                                "Usa el mismo sprint en el inicio y en el cierre.")
+    if aviso:
+        st.caption(f"⚠️ {aviso}")
+    if jira and st.button("🔄 Actualizar lista de sprints", key="refrescar_sprints"):
+        _sprints_jira.clear()
+        st.rerun()
+    if opciones[elegido] == OTRO:
+        return st.text_input("Nombre del sprint", placeholder="PI34.1").strip() or None
+    return opciones[elegido]
+
+
 def pagina_extraccion():
     st.title("⬇️ Extracción desde Jira")
     try:
@@ -370,19 +507,18 @@ def pagina_extraccion():
     if not env_ok():
         st.error("Faltan credenciales. Ve a ⚙️ Configuración → Conexión.")
 
-    with st.form("extraer"):
-        c1, c2 = st.columns(2)
-        tipo = c1.radio("Tipo de snapshot", ["inicio", "cierre", "intermedio"], horizontal=True,
-                        help="inicio = compromiso (martes 9:00) · cierre = resultado (martes 17:30) · "
-                             "intermedio = foto a mitad de sprint")
-        sprint = c2.text_input("Nombre del sprint (opcional)",
-                               help="Vacío = se detecta del campo Sprint (sprint activo). Úsalo igual en inicio y cierre.")
-        ir = st.form_submit_button("▶️ Ejecutar extracción", type="primary", disabled=not env_ok())
+    c1, c2 = st.columns(2)
+    tipo = c1.radio("Tipo de snapshot", ["inicio", "cierre", "intermedio"], horizontal=True,
+                    help="inicio = compromiso (martes 9:00) · cierre = resultado (martes 17:30) · "
+                         "intermedio = foto a mitad de sprint")
+    with c2:
+        sprint = selector_sprint()
+    ir = st.button("▶️ Ejecutar extracción", type="primary", disabled=not env_ok())
     if ir:
         logs = []
         with st.status("Extrayendo de Jira...", expanded=True) as stt:
             try:
-                df, path = extract(cfg, tipo, sprint.strip() or None, log=lambda t: (logs.append(t), st.write(t)))
+                df, path = extract(cfg, tipo, sprint, log=lambda t: (logs.append(t), st.write(t)))
                 export_powerbi(cfg)
                 stt.update(label=f"Listo: {len(df)} tickets · {os.path.basename(path)}", state="complete")
             except Exception as e:

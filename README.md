@@ -62,6 +62,8 @@ python extract.py intermedio    # cuando quieras a mitad de sprint
 python extract.py reporte       # sólo regenera Power BI + HTML
 ```
 El nombre del sprint se detecta del campo Sprint (sprint activo). Si prefieres fijarlo: `--sprint "QA Sprint 42"`.
+En la app se elige de una **lista de sprints sacada de Jira** (campo Sprint de los tickets del filtro; el activo viene
+preseleccionado). Si tu JQL usa `{sprint}` la lista no se puede consultar y se escribe el nombre.
 
 **Importante:** si tu filtro usa `sprint in openSprints()`, corre el **cierre antes de cerrar el sprint en Jira**.
 Alternativa robusta: JQL `project = QA AND sprint = "{sprint}"` y pasar `--sprint`.

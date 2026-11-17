@@ -191,11 +191,18 @@ def eval_all(vars_: dict, cfg: dict) -> list[dict]:
 # ----------------------------------------------------------------- reporte
 def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
                  notes: pd.DataFrame | None = None) -> dict:
-    if end is None or end.empty:
+    # Sin cierre ni intermedio sólo se conoce el compromiso: lo que depende del resultado
+    # (delivered, carry over, Say/Do...) queda vacío en lugar de mostrar "todo es carry over".
+    sin_cierre = end is None or end.empty
+    if sin_cierre:
         end = start
     d = compare(start, end, cfg)
     vars_ = variables(d, cfg)
     formulas = eval_all(vars_, cfg)
+    if sin_cierre:
+        for f in formulas:
+            f.update(valor=None, texto="—", error="")
+        d["resultado"] = "En curso (sin cierre)"
     fx = {f["clave"]: f["valor"] for f in formulas}
     orden = cfg.get("orden_categorias", list(MOTIVOS) + ["Done"])
 
@@ -245,6 +252,8 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
             "blocked_tickets": v["blocked_n"],
         })
     componentes = pd.DataFrame(comp_rows)
+    if sin_cierre and len(componentes):
+        componentes = componentes[["componente", "committed_tickets", "blocked_tickets"]]
 
     # --- página 4: blockers
     b = d[d["f_blocked"]].copy()
@@ -278,8 +287,11 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         "Motivo": co["motivo"], "Origen": co["origen"], "Owner": co["assignee"],
         "Sprints arrastrado": pd.to_numeric(co["num_sprints"], errors="coerce").fillna(1).astype(int),
     }).sort_values(["Sprints arrastrado", "Ticket"], ascending=[False, True]).reset_index(drop=True)
+    if sin_cierre:
+        carry = carry.iloc[0:0]
 
     summary = {
+        "sin_cierre": sin_cierre,
         "sprint": str(start["sprint"].iloc[0]) if "sprint" in start and len(start) else "",
         "inicio_ts": str(start["snapshot_ts"].iloc[0]) if "snapshot_ts" in start and len(start) else "",
         "cierre_ts": str(end["snapshot_ts"].iloc[0]) if "snapshot_ts" in end and len(end) else "",
@@ -307,7 +319,7 @@ def history(cfg: dict, list_df: pd.DataFrame, loader) -> pd.DataFrame:
         s = rep["summary"]
         row = {"sprint": sprint, "inicio": s["inicio_ts"], "cierre": s["cierre_ts"]}
         row.update({v: s[v] for v in ["committed", "delivered", "engineering_done", "carry_over",
-                                      "added", "removed", "blocked"]})
+                                      "carry_over_committed", "added", "removed", "blocked"]})
         row.update({f["clave"]: f["valor"] for f in rep["formulas"]})
         rows.append(row)
     return pd.DataFrame(rows).sort_values("inicio") if rows else pd.DataFrame()
