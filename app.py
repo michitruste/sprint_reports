@@ -17,7 +17,8 @@ from core import demo
 from core.config import (build_jql, load_config, load_env, parse_filter_id, save_config,
                          save_env, data_dir, BASE_DIR)
 from core.export import export_powerbi, to_excel, to_html
-from core.metrics import VARIABLES, build_report, eval_all, format_value, history
+from core.metrics import (SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO, SEGMENTOS, VARIABLES,
+                          build_report, eval_all, format_value, history)
 from core.snapshots import (extract, client_from_env, list_snapshots, load_notes, load_snapshot,
                             normalize, save_notes, NOTAS_COLS)
 
@@ -61,6 +62,66 @@ def bar_chart(categories, series: dict, horizontal=False, height=340, unit=""):
     grid = dict(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False)
     fig.update_xaxes(**(grid if horizontal else {"showgrid": False}))
     fig.update_yaxes(**({"showgrid": False, "autorange": "reversed"} if horizontal else grid))
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+
+
+def compromiso_chart(comp: pd.DataFrame):
+    """Barra apilada: lo comprometido (y lo agregado) partido según cómo terminó cada ticket.
+
+    Así se ve que Delivered y Engineering done son *partes* de Committed, no barras aparte.
+    Corchetes: arriba Engineering done (Entregado + En verificación/aceptación),
+    abajo Carry over (todo lo que sigue en el sprint sin Done).
+    """
+    grupos = [g for g in ("Comprometido", "Agregado") if comp.loc[comp["grupo"] == g, "tickets"].sum() > 0]
+    if not grupos:
+        st.info("Sin tickets.")
+        return
+    tot = {g: int(comp.loc[comp["grupo"] == g, "tickets"].sum()) for g in grupos}
+    ylab = {g: f"{g} · {tot[g]}" for g in grupos}
+    try:
+        superficie = "#0e1117" if st.context.theme.type == "dark" else "#ffffff"
+    except Exception:
+        superficie = "#ffffff"
+
+    fig = go.Figure()
+    for sg in SEGMENTOS:
+        vals = [int(comp.loc[(comp["grupo"] == g) & (comp["segmento"] == sg), "tickets"].sum()) for g in grupos]
+        if not any(vals):
+            continue
+        fondo, tinta = SEG_COLORES[sg]
+        share = [v / tot[g] if tot[g] else 0 for v, g in zip(vals, grupos)]
+        fig.add_bar(
+            name=sg, y=[ylab[g] for g in grupos], x=vals, orientation="h",
+            marker=dict(color=fondo, line=dict(color=superficie, width=2)),
+            text=[str(v) if v else "" for v in vals], textposition="inside", insidetextanchor="start",
+            textfont=dict(color=tinta, size=13), customdata=[[f"{p:.0%}"] for p in share],
+            hovertemplate=f"%{{y}}<br><b>{sg}</b>: %{{x}} tickets (%{{customdata[0]}})<extra></extra>")
+
+    # corchetes sobre la barra de lo comprometido (fila 0 del eje)
+    if "Comprometido" in grupos:
+        c = comp[comp["grupo"] == "Comprometido"].set_index("segmento")["tickets"]
+        entregado, eng = int(c[SEG_ENTREGADO]), int(c[SEG_ENTREGADO] + c[SEG_INGENIERIA])
+        carry_fin = int(tot["Comprometido"] - c[SEG_REMOVIDO])
+        tinta_eje = "rgba(128,128,128,.9)"
+
+        def corchete(x0, x1, y, dy, texto):
+            if x1 <= x0:
+                return
+            fig.add_shape(type="path", xref="x", yref="y", line=dict(color=tinta_eje, width=1.5),
+                          path=f"M {x0},{y + dy} L {x0},{y} L {x1},{y} L {x1},{y + dy}")
+            fig.add_annotation(x=(x0 + x1) / 2, y=y, xref="x", yref="y", text=texto, showarrow=False,
+                               yshift=11 if dy > 0 else -11, font=dict(size=12, color=tinta_eje))
+        n = tot["Comprometido"]
+        corchete(0, eng, -0.36, 0.08, f"Engineering done · {eng} ({eng / n:.0%})")
+        corchete(entregado, carry_fin, 0.36, -0.08, f"Carry over del compromiso · {carry_fin - entregado} ({(carry_fin - entregado) / n:.0%})")
+
+    fig.update_layout(barmode="stack", bargap=0.5 if len(grupos) > 1 else 0.6,
+                      height=200 + 90 * len(grupos), margin=dict(l=10, r=20, t=30, b=10),
+                      legend=dict(orientation="h", y=-0.22, yanchor="top", x=0, traceorder="normal"),
+                      plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)",
+                      uniformtext=dict(minsize=11, mode="hide"))
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, title_text="tickets")
+    fig.update_yaxes(autorange="reversed", showgrid=False)
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
 
@@ -163,9 +224,8 @@ def pagina_reporte():
         a, b = st.columns([3, 2])
         with a:
             st.subheader("Compromiso vs resultado")
-            cats = ["Committed", "Delivered", "Engineering done", "Carry over", "Added"]
-            bar_chart(cats, {"tickets": [s["committed"], s["delivered"], s["engineering_done"],
-                                         s["carry_over_committed"], s["added"]]}, unit=" tickets")
+            st.caption("Cada barra es el total; los bloques muestran cómo terminó cada ticket al cierre.")
+            compromiso_chart(rep["composicion"])
         with b:
             st.subheader("Fórmulas")
             ftab = pd.DataFrame([{"Métrica": f["nombre"], "Valor": f["texto"],

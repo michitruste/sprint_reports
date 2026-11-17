@@ -26,6 +26,25 @@ import pandas as pd
 VARIABLES = ["committed", "delivered", "engineering_done", "carry_over", "carry_over_committed",
              "added", "added_delivered", "removed", "blocked", "blocked_start", "total_end", "carry_in"]
 
+# Segmentos de la gráfica "Compromiso vs resultado" (en este orden, de más a menos avanzado).
+SEG_ENTREGADO = "Entregado"
+SEG_INGENIERIA = "En verificación / aceptación"   # categorias_ingenieria que no son Done
+SEG_EN_PROGRESO = "En progreso"
+SEG_SIN_INICIAR = "Sin iniciar"
+SEG_BLOQUEADO = "Bloqueado"
+SEG_REMOVIDO = "Removido del sprint"
+SEGMENTOS = [SEG_ENTREGADO, SEG_INGENIERIA, SEG_EN_PROGRESO, SEG_SIN_INICIAR, SEG_BLOQUEADO, SEG_REMOVIDO]
+# avance = un solo azul de oscuro (más avanzado) a claro; bloqueado = rojo de alerta; removido = gris.
+# (color de relleno, color del número dentro del bloque)
+SEG_COLORES = {
+    SEG_ENTREGADO: ("#184f95", "#ffffff"),
+    SEG_INGENIERIA: ("#2a78d6", "#ffffff"),
+    SEG_EN_PROGRESO: ("#5598e7", "#0b0b0b"),
+    SEG_SIN_INICIAR: ("#86b6ef", "#0b0b0b"),
+    SEG_BLOQUEADO: ("#d03b3b", "#ffffff"),
+    SEG_REMOVIDO: ("#a3a29c", "#0b0b0b"),
+}
+
 MOTIVOS = {
     "To Do": "No iniciado",
     "In Progress": "En desarrollo",
@@ -131,6 +150,20 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
             return "Agregado - pendiente"
         return "Carry over"
     d["resultado"] = d.apply(resultado, axis=1)
+
+    # un solo segmento por ticket -> las partes suman exacto el total (gráfica apilada)
+    def segmento(r):
+        if not r["en_cierre"]:
+            return SEG_REMOVIDO
+        cat = r["categoria_fin"]
+        if cat in entregado:
+            return SEG_ENTREGADO
+        if cat in ingenieria:
+            return SEG_INGENIERIA
+        if r["bloqueado_fin"]:
+            return SEG_BLOQUEADO
+        return SEG_SIN_INICIAR if cat == "To Do" else SEG_EN_PROGRESO
+    d["segmento"] = d.apply(segmento, axis=1)
     return d
 
 
@@ -165,6 +198,11 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
     formulas = eval_all(vars_, cfg)
     fx = {f["clave"]: f["valor"] for f in formulas}
     orden = cfg.get("orden_categorias", list(MOTIVOS) + ["Done"])
+
+    # --- página 1: composición de lo comprometido y lo agregado
+    composicion = pd.DataFrame(
+        [{"grupo": g, "segmento": sg, "tickets": int(((d["segmento"] == sg) & d[mask]).sum())}
+         for g, mask in (("Comprometido", "f_committed"), ("Agregado", "f_added")) for sg in SEGMENTOS])
 
     # --- página 2: breakdown por estado
     def agg(mask_col, df_mask):
@@ -250,7 +288,7 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         "say_do_ratio": fx.get("say_do_ratio"),
         "engineering_delivery_ratio": fx.get("engineering_delivery_ratio"),
     }
-    return {"summary": summary, "formulas": formulas, "detalle": d, "estados": status,
+    return {"summary": summary, "formulas": formulas, "detalle": d, "composicion": composicion, "estados": status,
             "flujo": flujo, "componentes": componentes, "blockers": blockers, "carry_over": carry}
 
 
