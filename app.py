@@ -123,13 +123,12 @@ def pagina_reporte():
     notes = load_notes(cfg)
     rep = build_report(start, end, cfg, notes)
     s = rep["summary"]
-    u = "pts" if s["unidad"] == "puntos" else "tickets"
     m = cfg.get("metricas", {})
 
     # ---- encabezado + descargas
     c1, c2 = st.columns([3, 2])
     c1.title(f"{s['sprint']}")
-    c1.caption(f"Inicio: {s['inicio_ts']} · Cierre: {s['cierre_ts']} ({s['cierre_tipo']}) · Unidad: {s['unidad']}")
+    c1.caption(f"Inicio: {s['inicio_ts']} · Cierre: {s['cierre_ts']} ({s['cierre_tipo']}) · Unidad: tickets")
     if end is None or s["cierre_tipo"] != "cierre":
         c1.warning("Reporte parcial: no hay snapshot de **cierre** seleccionado.", icon="⏳")
     with c2:
@@ -148,25 +147,25 @@ def pagina_reporte():
     # ---------------------------------------------------------------- 1
     with tabs[0]:
         k = st.columns(4)
-        k[0].metric("Total committed", f"{s['committed']:g} {u}", f"{s['committed_n']} tickets", delta_color="off")
-        k[1].metric("Delivered", f"{s['delivered']:g} {u}", f"{s['delivered_n']} tickets", delta_color="off")
+        k[0].metric("Total committed", f"{s['committed']} tickets")
+        k[1].metric("Delivered", f"{s['delivered']} tickets")
         sd, er = s["say_do_ratio"], s["engineering_delivery_ratio"]
         k[2].metric("Say/Do ratio", pct(sd),
                     None if sd is None else f"{(sd - m.get('meta_say_do', .8)) * 100:+.1f} pp vs meta")
         k[3].metric("Engineering delivery ratio", pct(er),
                     None if er is None else f"{(er - m.get('meta_ingenieria', .9)) * 100:+.1f} pp vs meta")
         k = st.columns(4)
-        k[0].metric("Carry over", f"{s['carry_over']:g} {u}", f"{s['carry_over_n']} tickets", delta_color="off")
-        k[1].metric("Added scope", f"{s['added']:g} {u}", f"{s['added_n']} tickets", delta_color="off")
-        k[2].metric("Removido del sprint", f"{s['removed']:g} {u}", f"{s['removed_n']} tickets", delta_color="off")
-        k[3].metric("Blocked", f"{s['blocked_n']} tickets", f"{s['blocked_start_n']} al inicio", delta_color="off")
+        k[0].metric("Carry over", f"{s['carry_over']} tickets")
+        k[1].metric("Added scope", f"{s['added']} tickets")
+        k[2].metric("Removido del sprint", f"{s['removed']} tickets")
+        k[3].metric("Blocked", f"{s['blocked']} tickets", f"{s['blocked_start']} al inicio", delta_color="off")
 
         a, b = st.columns([3, 2])
         with a:
             st.subheader("Compromiso vs resultado")
             cats = ["Committed", "Delivered", "Engineering done", "Carry over", "Added"]
-            bar_chart(cats, {u: [s["committed"], s["delivered"], s["engineering_done"],
-                                 s["carry_over_committed"], s["added"]]}, unit=f" {u}")
+            bar_chart(cats, {"tickets": [s["committed"], s["delivered"], s["engineering_done"],
+                                         s["carry_over_committed"], s["added"]]}, unit=" tickets")
         with b:
             st.subheader("Fórmulas")
             ftab = pd.DataFrame([{"Métrica": f["nombre"], "Valor": f["texto"],
@@ -181,15 +180,12 @@ def pagina_reporte():
     # ---------------------------------------------------------------- 2
     with tabs[1]:
         est = rep["estados"]
-        modo = st.radio("Medir en", ["puntos", "tickets"], horizontal=True, key="est_modo",
-                        index=0 if s["unidad"] == "puntos" else 1)
-        col = "puntos" if modo == "puntos" else "tickets"
-        bar_chart(list(est["categoria"]), {"Inicio": list(est[f"{col}_inicio"]),
-                                           "Cierre": list(est[f"{col}_cierre"])})
-        vista = est.assign(pct_puntos_cierre=est["pct_puntos_cierre"] * 100) \
-                   .rename(columns={"pct_puntos_cierre": "% pts al cierre"})
+        bar_chart(list(est["categoria"]), {"Inicio": list(est["tickets_inicio"]),
+                                           "Cierre": list(est["tickets_cierre"])}, unit=" tickets")
+        vista = est.assign(pct_tickets_cierre=est["pct_tickets_cierre"] * 100) \
+                   .rename(columns={"pct_tickets_cierre": "% tickets al cierre"})
         st.dataframe(vista, hide_index=True, use_container_width=True,
-                     column_config={"% pts al cierre": st.column_config.NumberColumn(format="%.1f%%")})
+                     column_config={"% tickets al cierre": st.column_config.NumberColumn(format="%.1f%%")})
         st.subheader("Flujo de lo comprometido")
         st.caption("Fila = categoría al inicio · columna = categoría al cierre · valor = tickets")
         st.dataframe(rep["flujo"], use_container_width=True)
@@ -206,10 +202,11 @@ def pagina_reporte():
                     st.markdown(f"#### {r['componente']}")
                     st.metric("Say/Do", pct(r["say_do"]))
                     st.metric("Engineering", pct(r["engineering_ratio"]))
-                    st.caption(f"{r['committed_pts']:g} pts comprometidos · {r['blocked_tickets']} bloqueados")
+                    st.caption(f"{r['committed_tickets']} tickets comprometidos · {r['blocked_tickets']} bloqueados")
             bar_chart(list(comp["componente"]), {
-                "Committed": list(comp["committed_pts"]), "Delivered": list(comp["delivered_pts"]),
-                "Carry over": list(comp["carry_over_pts"]), "Added": list(comp["added_pts"])}, unit=" pts")
+                "Committed": list(comp["committed_tickets"]), "Delivered": list(comp["delivered_tickets"]),
+                "Carry over": list(comp["carry_over_tickets"]), "Added": list(comp["added_tickets"])},
+                unit=" tickets")
             st.dataframe(comp, hide_index=True, use_container_width=True, column_config={
                 "say_do": st.column_config.NumberColumn("Say/Do", format="%.2f"),
                 "engineering_ratio": st.column_config.NumberColumn("Engineering", format="%.2f")})
@@ -219,7 +216,7 @@ def pagina_reporte():
         bl = rep["blockers"]
         k = st.columns(4)
         k[0].metric("Tickets bloqueados", len(bl))
-        k[1].metric("Puntos bloqueados", f"{bl['Puntos'].sum():g}" if len(bl) else "0")
+        k[1].metric("Bloqueados al inicio", s["blocked_start"])
         dias = pd.to_numeric(bl["Días bloqueado"], errors="coerce") if len(bl) else pd.Series(dtype=float)
         k[2].metric("Promedio días bloqueado", f"{dias.mean():.1f}" if dias.notna().any() else "—")
         k[3].metric("Máximo días bloqueado", f"{dias.max():.0f}" if dias.notna().any() else "—")
@@ -246,20 +243,20 @@ def pagina_reporte():
         co = rep["carry_over"]
         k = st.columns(4)
         k[0].metric("Tickets en carry over", len(co))
-        k[1].metric("Puntos en carry over", f"{co['Puntos'].sum():g}" if len(co) else "0")
-        k[2].metric("% del compromiso", pct(s["carry_over_committed_pts"] / s["committed_pts"])
-                    if s["committed_pts"] else "—")
+        k[1].metric("Del compromiso", s["carry_over_committed"])
+        k[2].metric("% del compromiso", pct(s["carry_over_committed"] / s["committed"])
+                    if s["committed"] else "—")
         k[3].metric("Arrastrados 2+ sprints", int((co["Sprints arrastrado"] > 1).sum()) if len(co) else 0)
         if not co.empty:
             a, b, c = st.columns(3)
             with a:
-                st.markdown("**Por motivo (pts)**")
-                x = co.groupby("Motivo")["Puntos"].sum().sort_values(ascending=False)
-                bar_chart(list(x.index), {"pts": list(x.values)}, horizontal=True, height=260)
+                st.markdown("**Por motivo (tickets)**")
+                x = co.groupby("Motivo")["Ticket"].count().sort_values(ascending=False)
+                bar_chart(list(x.index), {"tickets": list(x.values)}, horizontal=True, height=260)
             with b:
-                st.markdown("**Por componente (pts)**")
-                x = co.groupby("Component")["Puntos"].sum()
-                bar_chart(list(x.index), {"pts": list(x.values)}, horizontal=True, height=260)
+                st.markdown("**Por componente (tickets)**")
+                x = co.groupby("Component")["Ticket"].count()
+                bar_chart(list(x.index), {"tickets": list(x.values)}, horizontal=True, height=260)
             with c:
                 st.markdown("**Antigüedad (# sprints)**")
                 x = co.groupby("Sprints arrastrado")["Ticket"].count()
@@ -294,7 +291,7 @@ def pagina_reporte():
         d = rep["detalle"]
         filtro = st.multiselect("Resultado", sorted(d["resultado"].unique()), default=sorted(d["resultado"].unique()))
         vista = d[d["resultado"].isin(filtro)][["key", "summary", "issue_type", "componente", "assignee",
-                                                 "categoria_ini", "categoria_fin", "pts_ini", "pts_fin",
+                                                 "categoria_ini", "categoria_fin",
                                                  "resultado", "num_sprints"]]
         st.dataframe(vista, hide_index=True, use_container_width=True)
 
@@ -443,7 +440,7 @@ def pagina_config():
                 issues = cli.search(q, requested_fields(tmp), 100)
                 df = normalize(issues, tmp, datetime.now())
                 st.success(f"{len(df)} tickets")
-                st.dataframe(df[["key", "summary", "issue_type", "status", "categoria", "story_points",
+                st.dataframe(df[["key", "summary", "issue_type", "status", "categoria",
                                  "componente", "sprint_actual", "bloqueado"]].head(200),
                              hide_index=True, use_container_width=True)
             except Exception as e:
@@ -453,7 +450,8 @@ def pagina_config():
     with t[2]:
         st.caption("IDs de campos personalizados (customfield_XXXXX). Usa el buscador si no los conoces.")
         f = c.setdefault("campos", {})
-        labels = {"story_points": "Story points", "sprint": "Sprint", "flagged": "Flagged / Impediment",
+        f.pop("story_points", None)  # ya no se usa: todo se mide en tickets
+        labels = {"sprint": "Sprint", "flagged": "Flagged / Impediment",
                   "razon_bloqueo": "Razón de bloqueo (opcional)", "equipo_responsable": "Equipo responsable (opcional)",
                   "eta": "ETA (opcional)", "proxima_accion": "Próxima acción (opcional)"}
         cols = st.columns(2)
@@ -463,7 +461,7 @@ def pagina_config():
             f.update({k: v.strip() for k, v in nuevos.items()})
             guardar(c)
         st.divider()
-        busca = st.text_input("🔍 Buscar campo en Jira por nombre", placeholder="story, sprint, flag, team...")
+        busca = st.text_input("🔍 Buscar campo en Jira por nombre", placeholder="sprint, flag, team...")
         if st.button("Buscar campos"):
             try:
                 fl = pd.DataFrame(client_from_env(c).fields())
@@ -538,10 +536,9 @@ def pagina_config():
     # ------------------------------------------------- métricas y fórmulas
     with t[5]:
         mt = c.setdefault("metricas", {})
+        mt.pop("unidad", None)  # ya no se usa: todo se mide en tickets
         buckets = list(c.get("orden_categorias", []))
         a, b = st.columns(2)
-        unidad = a.radio("Unidad principal", ["puntos", "tickets"], horizontal=True,
-                         index=0 if mt.get("unidad", "puntos") == "puntos" else 1)
         excl = b.text_input("Tipos de ticket excluidos", ", ".join(mt.get("tipos_excluidos", [])))
         ent = a.multiselect("Cuenta como **Delivered** (Say/Do)", buckets,
                             [x for x in mt.get("categorias_entregado", ["Done"]) if x in buckets])
@@ -552,7 +549,8 @@ def pagina_config():
 
         st.markdown("#### Fórmulas")
         with st.expander("Variables disponibles"):
-            st.markdown("\n".join(f"- `{v}` (también `{v}_pts` y `{v}_n`)" for v in VARIABLES))
+            st.markdown("\n".join(f"- `{v}`" for v in VARIABLES))
+            st.caption("Todas son número de tickets.")
             st.markdown("Operadores `+ - * / **` y funciones `min max abs round`. "
                         "Las claves `say_do_ratio` y `engineering_delivery_ratio` alimentan las tarjetas principales.")
         fdf = pd.DataFrame(c.get("formulas", []), columns=["clave", "nombre", "expresion", "formato"])
@@ -562,7 +560,7 @@ def pagina_config():
         x, y = st.columns(2)
         nuevo = dict(c)
         nuevo["formulas"] = [r for r in fed.fillna("").to_dict("records") if r["clave"] and r["expresion"]]
-        nuevo["metricas"] = dict(mt, unidad=unidad, categorias_entregado=ent, categorias_ingenieria=ing,
+        nuevo["metricas"] = dict(mt, categorias_entregado=ent, categorias_ingenieria=ing,
                                  tipos_excluidos=[t_.strip() for t_ in excl.split(",") if t_.strip()],
                                  meta_say_do=meta_sd, meta_ingenieria=meta_en)
         if x.button("🧪 Probar con el último sprint"):
@@ -618,7 +616,7 @@ def pagina_ayuda():
     st.markdown("""
 | Métrica | Definición (por defecto) |
 |---|---|
-| **Total committed** | Tickets en el snapshot de **inicio** (puntos del inicio) |
+| **Total committed** | Tickets en el snapshot de **inicio** |
 | **Delivered** | Comprometidos que al **cierre** están en *Done* |
 | **Say/Do ratio** | Delivered ÷ Committed |
 | **Engineering delivery ratio** | Comprometidos en *Done + Ready for Acceptance + Verifying* ÷ Committed |
@@ -627,7 +625,7 @@ def pagina_ayuda():
 | **Removido** | Estaban al inicio y ya no están al cierre |
 | **Blocked** | Al cierre: categoría *Blocked*, flag, o label de bloqueo |
 
-Todo se ajusta en ⚙️ Configuración (qué estados cuentan, unidad, fórmulas).
+Todo se mide en **número de tickets**. Se ajusta en ⚙️ Configuración (qué estados cuentan, fórmulas).
 
 **Flujo semanal**
 1. Martes 9:00 → snapshot **inicio** (compromiso).

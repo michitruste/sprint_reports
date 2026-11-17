@@ -38,10 +38,10 @@ En **⚙️ Configuración**:
 |---|---|
 | Conexión | Tipo (Cloud/Server), URL, correo y API token → **Probar conexión** |
 | Filtro / JQL | Pega el link del filtro o sólo el número (`...?filter=12345`) → **Previsualizar** |
-| Campos | Busca los IDs de *Story points*, *Sprint* y *Flagged* con el buscador |
+| Campos | Busca los IDs de *Sprint* y *Flagged* con el buscador |
 | Estados | **Traer estados del filtro** y asigna cada uno a su categoría |
 | Componentes | De dónde sale Automation/Framework (Components, Labels o campo) |
-| Métricas y fórmulas | Qué cuenta como Delivered / Engineering, unidad (pts/tickets), metas y fórmulas editables |
+| Métricas y fórmulas | Qué cuenta como Delivered / Engineering, metas y fórmulas editables |
 
 Las credenciales se guardan en `.env` (nunca en `config.yaml`). Todo lo demás en `config.yaml`,
 que también puedes editar a mano.
@@ -86,7 +86,7 @@ Cada extracción regenera `data/powerbi/`:
 | Archivo | Contenido |
 |---|---|
 | `resumen_sprints.csv` | 1 fila por sprint con todas las métricas y fórmulas (tendencias) |
-| `detalle_tickets.csv` | Cada ticket del sprint: categoría inicio/cierre, puntos y resultado |
+| `detalle_tickets.csv` | Cada ticket del sprint: categoría inicio/cierre y resultado |
 | `blockers.csv` | Blockers al cierre de cada sprint |
 | `carry_over.csv` | Carry over de cada sprint con motivo |
 | `snapshots.csv` | Todos los snapshots crudos apilados |
@@ -98,7 +98,7 @@ Si la carpeta está en OneDrive/SharePoint, Power BI Service puede refrescar sol
 
 | Variable | Definición por defecto |
 |---|---|
-| `committed` | Tickets en el snapshot de inicio (puntos del inicio) |
+| `committed` | Tickets en el snapshot de inicio |
 | `delivered` | Comprometidos que al cierre están en *Done* |
 | `engineering_done` | Comprometidos en *Done + Ready for Acceptance + Verifying* |
 | `added` / `removed` | Aparecen sólo al cierre / sólo al inicio |
@@ -108,15 +108,14 @@ Si la carpeta está en OneDrive/SharePoint, Power BI Service puede refrescar sol
 | `total_end` | Todo lo que está al cierre |
 | `carry_in` | Tickets del inicio que ya venían de sprints anteriores |
 
-Cada variable existe como `_pts` y `_n` (tickets). Fórmulas por defecto:
+Todas las variables son **número de tickets** (no se usan story points). Fórmulas por defecto:
 
 - **Say/Do** = `delivered / committed`
 - **Engineering delivery** = `engineering_done / committed`
 - **Cambio de alcance** = `(added - removed) / committed`
 - **Carry over %** = `carry_over_committed / committed`
 
-Se agregan/editan en Configuración → Métricas y fórmulas (ej. `delivered_n / committed_n` para medir por tickets).
-Los puntos comprometidos se toman del **inicio**, así re-estimar a mitad del sprint no infla el Say/Do.
+Se agregan/editan en Configuración → Métricas y fórmulas.
 
 ### Blockers
 - **Fecha de bloqueo** sale del historial (changelog) de Jira: último paso a estado Blocked, flag o label.

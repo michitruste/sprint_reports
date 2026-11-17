@@ -14,8 +14,7 @@ Definiciones (todas configurables en config.yaml -> metricas / formulas):
   total_end            todo lo que está al cierre
   carry_in             tickets del inicio que ya venían de sprints anteriores
 
-Puntos: lo comprometido se mide con los puntos del INICIO (para que re-estimar
-a mitad del sprint no infle el Say/Do); lo agregado / carry over con los del CIERRE.
+Todo se mide en número de tickets.
 """
 from __future__ import annotations
 
@@ -90,7 +89,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
 
     s = _filtra(start, cfg)
     e = _filtra(end, cfg)
-    cols = ["key", "summary", "issue_type", "status", "categoria", "assignee", "story_points",
+    cols = ["key", "summary", "issue_type", "status", "categoria", "assignee",
             "componente", "num_sprints", "bloqueado", "bloqueado_desde", "dias_bloqueado",
             "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority"]
     s = s[[c for c in cols if c in s.columns]].add_suffix("_ini").rename(columns={"key_ini": "key"})
@@ -104,8 +103,6 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     for c in ["summary", "issue_type", "status", "categoria", "assignee", "componente",
               "num_sprints", "priority", "labels"]:
         d[c] = d[f"{c}_fin"].where(d["en_cierre"], d[f"{c}_ini"])
-    d["pts_ini"] = pd.to_numeric(d["story_points_ini"], errors="coerce").fillna(0.0)
-    d["pts_fin"] = pd.to_numeric(d["story_points_fin"], errors="coerce").fillna(0.0)
     d["bloqueado_ini"] = d["bloqueado_ini"].fillna(False).astype(bool)
     d["bloqueado_fin"] = d["bloqueado_fin"].fillna(False).astype(bool)
 
@@ -137,20 +134,11 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     return d
 
 
-def _pts_col(var: str) -> str:
-    """Qué columna de puntos usa cada variable."""
-    return "pts_ini" if var in ("committed", "delivered", "engineering_done", "removed",
-                                 "blocked_start", "carry_in") else "pts_fin"
-
-
 def variables(d: pd.DataFrame, cfg: dict) -> dict:
-    unidad = cfg.get("metricas", {}).get("unidad", "puntos")
+    """Número de tickets de cada variable. `x_n` se conserva como alias de `x`."""
     out = {}
     for v in VARIABLES:
-        mask = d[f"f_{v}"]
-        out[f"{v}_n"] = int(mask.sum())
-        out[f"{v}_pts"] = float(d.loc[mask, _pts_col(v)].sum())
-        out[v] = out[f"{v}_pts"] if unidad == "puntos" else out[f"{v}_n"]
+        out[v] = out[f"{v}_n"] = int(d[f"f_{v}"].sum())
     return out
 
 
@@ -179,20 +167,18 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
     orden = cfg.get("orden_categorias", list(MOTIVOS) + ["Done"])
 
     # --- página 2: breakdown por estado
-    def agg(mask_col, pts_col, df_mask):
-        g = d[df_mask].groupby("categoria_" + mask_col).agg(
-            tickets=("key", "count"), puntos=(pts_col, "sum"))
-        return g
-    ini = agg("ini", "pts_ini", d["en_inicio"]).add_suffix("_inicio")
-    fin = agg("fin", "pts_fin", d["en_cierre"]).add_suffix("_cierre")
+    def agg(mask_col, df_mask):
+        return d[df_mask].groupby("categoria_" + mask_col).agg(tickets=("key", "count"))
+    ini = agg("ini", d["en_inicio"]).add_suffix("_inicio")
+    fin = agg("fin", d["en_cierre"]).add_suffix("_cierre")
     status = pd.concat([ini, fin], axis=1).reindex(
         orden + [c for c in set(ini.index) | set(fin.index) if c not in orden]).fillna(0)
     status.index.name = "categoria"
     status = status.reset_index()
-    tot = status["puntos_cierre"].sum()
-    status["pct_puntos_cierre"] = status["puntos_cierre"] / tot if tot else 0.0
     for c in ["tickets_inicio", "tickets_cierre"]:
         status[c] = status[c].astype(int)
+    tot = status["tickets_cierre"].sum()
+    status["pct_tickets_cierre"] = status["tickets_cierre"] / tot if tot else 0.0
 
     flujo = pd.crosstab(d.loc[d["f_committed"], "categoria_ini"],
                         d.loc[d["f_committed"], "categoria_fin"].fillna("(removido)"))
@@ -211,13 +197,13 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         fx_c = {f["clave"]: f["valor"] for f in eval_all(v, cfg)}
         comp_rows.append({
             "componente": c,
-            "committed_tickets": v["committed_n"], "committed_pts": v["committed_pts"],
-            "delivered_tickets": v["delivered_n"], "delivered_pts": v["delivered_pts"],
-            "engineering_done_pts": v["engineering_done_pts"],
+            "committed_tickets": v["committed"],
+            "delivered_tickets": v["delivered"],
+            "engineering_done_tickets": v["engineering_done"],
             "say_do": fx_c.get("say_do_ratio"),
             "engineering_ratio": fx_c.get("engineering_delivery_ratio"),
-            "carry_over_tickets": v["carry_over_n"], "carry_over_pts": v["carry_over_pts"],
-            "added_tickets": v["added_n"], "added_pts": v["added_pts"],
+            "carry_over_tickets": v["carry_over"],
+            "added_tickets": v["added"],
             "blocked_tickets": v["blocked_n"],
         })
     componentes = pd.DataFrame(comp_rows)
@@ -237,7 +223,6 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         "Días bloqueado": pd.to_numeric(b["dias_bloqueado_fin"], errors="coerce").astype("Int64"),
         "Razón": b["razon_bloqueo_fin"].fillna(""), "Equipo Responsable": b["equipo_responsable_fin"].fillna(""),
         "ETA": b["eta_fin"].fillna(""), "Próxima acción": b["proxima_accion_fin"].fillna(""),
-        "Puntos": b["pts_fin"],
     }).sort_values("Días bloqueado", ascending=False, na_position="last").reset_index(drop=True)
 
     # --- página 5: carry over
@@ -249,16 +234,14 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         "Ticket": co["key"], "Resumen": co["summary"], "Tipo": co["issue_type"],
         "Component": co["componente"], "Estado": co["status"], "Categoría": co["categoria_fin"],
         "Motivo": co["motivo"], "Origen": co["origen"], "Owner": co["assignee"],
-        "Puntos": co["pts_fin"],
         "Sprints arrastrado": pd.to_numeric(co["num_sprints"], errors="coerce").fillna(1).astype(int),
-    }).sort_values(["Sprints arrastrado", "Puntos"], ascending=False).reset_index(drop=True)
+    }).sort_values(["Sprints arrastrado", "Ticket"], ascending=[False, True]).reset_index(drop=True)
 
     summary = {
         "sprint": str(start["sprint"].iloc[0]) if "sprint" in start and len(start) else "",
         "inicio_ts": str(start["snapshot_ts"].iloc[0]) if "snapshot_ts" in start and len(start) else "",
         "cierre_ts": str(end["snapshot_ts"].iloc[0]) if "snapshot_ts" in end and len(end) else "",
         "cierre_tipo": str(end["snapshot_tipo"].iloc[0]) if "snapshot_tipo" in end and len(end) else "",
-        "unidad": cfg.get("metricas", {}).get("unidad", "puntos"),
         **vars_,
         "say_do_ratio": fx.get("say_do_ratio"),
         "engineering_delivery_ratio": fx.get("engineering_delivery_ratio"),

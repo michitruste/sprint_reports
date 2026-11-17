@@ -16,7 +16,7 @@ TIPOS = ["inicio", "cierre", "intermedio"]
 COLUMNAS = [
     "sprint", "snapshot_tipo", "snapshot_ts", "key", "summary", "issue_type",
     "status", "categoria", "status_category_jira", "assignee", "reporter", "priority",
-    "story_points", "componentes", "componente", "labels", "sprints", "sprint_actual",
+    "componentes", "componente", "labels", "sprints", "sprint_actual",
     "num_sprints", "bloqueado", "flagged", "bloqueado_desde", "dias_bloqueado",
     "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion",
     "created", "updated", "resolutiondate", "parent",
@@ -53,13 +53,6 @@ def _adf_text(node) -> str:
     if isinstance(node, list):
         return " ".join(_adf_text(c) for c in node)
     return ""
-
-
-def _num(v):
-    try:
-        return float(v) if v not in (None, "") else 0.0
-    except (TypeError, ValueError):
-        return 0.0
 
 
 def parse_sprints(raw) -> list[dict]:
@@ -143,7 +136,6 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
             "assignee": _val(fl.get("assignee")) or "Sin asignar",
             "reporter": _val(fl.get("reporter")),
             "priority": _val(fl.get("priority")),
-            "story_points": _num(fl.get(f.get("story_points"))) if f.get("story_points") else 0.0,
             "componentes": "; ".join(comps),
             "componente": componente_de(comps, labels, comp_field, cfg),
             "labels": "; ".join(labels),
@@ -199,7 +191,7 @@ def client_from_env(cfg: dict) -> JiraClient:
 
 def requested_fields(cfg: dict) -> list[str]:
     f = cfg.get("campos", {})
-    extra = [f.get(k) for k in ("story_points", "sprint", "flagged", "razon_bloqueo",
+    extra = [f.get(k) for k in ("sprint", "flagged", "razon_bloqueo",
                                  "equipo_responsable", "eta", "proxima_accion")]
     if cfg.get("componentes", {}).get("fuente") == "campo":
         extra.append(cfg["componentes"].get("campo"))
@@ -285,7 +277,8 @@ def list_snapshots(cfg: dict) -> pd.DataFrame:
 def load_snapshot(path: str | Path) -> pd.DataFrame:
     df = pd.read_csv(path, encoding="utf-8-sig", keep_default_na=False,
                      dtype={"key": str, "eta": str})
-    df["story_points"] = pd.to_numeric(df["story_points"], errors="coerce").fillna(0.0)
+    # snapshots viejos traen story_points: ya no se usan
+    df = df.drop(columns=["story_points"], errors="ignore")
     df["num_sprints"] = pd.to_numeric(df["num_sprints"], errors="coerce").fillna(0).astype(int)
     df["dias_bloqueado"] = pd.to_numeric(df["dias_bloqueado"], errors="coerce").astype("Int64")
     df["bloqueado"] = df["bloqueado"].astype(str).str.lower().isin(["true", "1", "yes"])

@@ -23,7 +23,6 @@ jira:
 
 campos:
   # IDs de campos personalizados. Usa "Detectar campos" en la app para encontrarlos.
-  story_points: customfield_10016   # Cloud suele ser 10016 ó 10026; Server suele ser 10002
   sprint: customfield_10020         # Cloud suele ser 10020; Server suele ser 10007 ó 10104
   flagged: customfield_10021        # "Flagged / Impediment" (opcional)
   # Campos opcionales para el dashboard de blockers. Si se dejan vacíos,
@@ -59,7 +58,6 @@ componentes:
   sin_componente: "Otro"
 
 metricas:
-  unidad: puntos                 # puntos | tickets  (unidad principal de las fórmulas)
   categorias_entregado: [Done]   # qué cuenta como "Delivered" (Say/Do)
   categorias_ingenieria: [Done, Ready for Acceptance, Verifying]  # "Engineering delivered"
   tipos_excluidos: [Sub-task, Subtask, Sub-tarea, Subtarea, Epic]
@@ -67,11 +65,9 @@ metricas:
   meta_ingenieria: 0.90
 
 # ---------------------------------------------------------------------
-# FÓRMULAS (editables). Variables disponibles (en la unidad principal):
+# FÓRMULAS (editables). Variables disponibles (número de tickets):
 #   committed, delivered, engineering_done, carry_over, carry_over_committed,
 #   added, added_delivered, removed, blocked, blocked_start, total_end, carry_in
-# Cada una existe también como _pts (puntos) y _n (número de tickets),
-#   ej. delivered_n / committed_n
 # Funciones permitidas: min, max, abs, round. Si se divide entre 0 = vacío.
 # formato: pct | num | int
 # ---------------------------------------------------------------------

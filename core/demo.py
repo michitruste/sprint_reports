@@ -20,7 +20,7 @@ STATUS_POR_CAT = {"To Do": "To Do", "In Progress": "In Progress", "Verifying": "
                   "Ready for Acceptance": "Ready for Acceptance", "Done": "Done", "Blocked": "Blocked"}
 
 
-def _row(key, cat, comp, pts, sprints, rnd, ts):
+def _row(key, cat, comp, sprints, rnd, ts):
     bloq = cat == "Blocked"
     desde = (ts - timedelta(days=rnd.randint(1, 9))).strftime("%Y-%m-%d %H:%M:%S") if bloq else ""
     return {
@@ -28,7 +28,7 @@ def _row(key, cat, comp, pts, sprints, rnd, ts):
         "issue_type": rnd.choice(["Story", "Story", "Task", "Bug"]),
         "status": STATUS_POR_CAT[cat], "categoria": cat, "status_category_jira": "",
         "assignee": rnd.choice(NOMBRES), "reporter": "PO", "priority": rnd.choice(["High", "Medium", "Low"]),
-        "story_points": pts, "componentes": comp, "componente": comp, "labels": "",
+        "componentes": comp, "componente": comp, "labels": "",
         "sprints": "; ".join(sprints), "sprint_actual": sprints[-1], "num_sprints": len(sprints),
         "bloqueado": bloq, "flagged": "", "bloqueado_desde": desde,
         "dias_bloqueado": (ts - datetime.strptime(desde, "%Y-%m-%d %H:%M:%S")).days if bloq else None,
@@ -52,25 +52,25 @@ def generate(cfg: dict, n_sprints: int = 4, seed: int = 7) -> list[str]:
         t_fin = t_ini + timedelta(days=7, hours=8, minutes=30)
         inicio, cierre = [], []
         # tickets arrastrados del sprint anterior + nuevos
-        items = [(k, c, p, s + [nombre]) for k, c, p, s in arrastre]
+        items = [(k, c, s + [nombre]) for k, c, s in arrastre]
         for _ in range(rnd.randint(14, 20)):
             contador += 1
-            items.append((f"QA-{contador}", rnd.choice(comps), rnd.choice([1, 2, 3, 3, 5, 5, 8]), [nombre]))
+            items.append((f"QA-{contador}", rnd.choice(comps), [nombre]))
         nuevo_arrastre = []
-        for key, comp, pts, sp in items:
-            inicio.append(_row(key, rnd.choice(["To Do"] * 6 + ["In Progress", "Blocked"]), comp, pts, sp, rnd, t_ini))
+        for key, comp, sp in items:
+            inicio.append(_row(key, rnd.choice(["To Do"] * 6 + ["In Progress", "Blocked"]), comp, sp, rnd, t_ini))
             r = rnd.random()
             fin_cat = ("Done" if r < .62 else "Ready for Acceptance" if r < .72 else "Verifying" if r < .80
                        else "In Progress" if r < .88 else "Blocked" if r < .95 else "To Do")
             if rnd.random() < .04:  # removido del sprint
                 continue
-            cierre.append(_row(key, fin_cat, comp, pts, sp, rnd, t_fin))
+            cierre.append(_row(key, fin_cat, comp, sp, rnd, t_fin))
             if fin_cat != "Done":
-                nuevo_arrastre.append((key, comp, pts, sp))
+                nuevo_arrastre.append((key, comp, sp))
         for _ in range(rnd.randint(1, 4)):  # scope agregado
             contador += 1
             cierre.append(_row(f"QA-{contador}", rnd.choice(["Done", "In Progress", "To Do"]),
-                               rnd.choice(comps), rnd.choice([1, 2, 3]), [nombre], rnd, t_fin))
+                               rnd.choice(comps), [nombre], rnd, t_fin))
         arrastre = nuevo_arrastre
         for tipo, rows, ts in (("inicio", inicio, t_ini), ("cierre", cierre, t_fin)):
             df = pd.DataFrame(rows).reindex(columns=[c for c in COLUMNAS
