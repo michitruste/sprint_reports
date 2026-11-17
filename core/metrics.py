@@ -91,7 +91,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     e = _filtra(end, cfg)
     cols = ["key", "summary", "issue_type", "status", "categoria", "assignee",
             "componente", "num_sprints", "bloqueado", "bloqueado_desde", "dias_bloqueado",
-            "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority"]
+            "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority"]
     s = s[[c for c in cols if c in s.columns]].add_suffix("_ini").rename(columns={"key_ini": "key"})
     e = e[[c for c in cols if c in e.columns]].add_suffix("_fin").rename(columns={"key_fin": "key"})
     d = s.merge(e, on="key", how="outer", indicator=True)
@@ -216,11 +216,15 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
             nota = b["key"].map(n[col]) if col in n.columns else None
             if nota is not None:
                 b[f"{col}_fin"] = nota.where(nota.fillna("") != "", b[f"{col}_fin"])
+    def texto(col):  # snapshots viejos no traen algunas columnas
+        return b[col].fillna("").astype(str) if col in b else pd.Series("", index=b.index)
     blockers = pd.DataFrame({
         "Ticket": b["key"], "Resumen": b["summary"], "Owner": b["assignee"],
         "Component": b["componente"], "Estado": b["status"],
         "Fecha de bloqueo": b["bloqueado_desde_fin"].fillna("").astype(str).str[:10],
         "Días bloqueado": pd.to_numeric(b["dias_bloqueado_fin"], errors="coerce").astype("Int64"),
+        "Último comentario": texto("ultimo_comentario_fin"),
+        "Fecha último comentario": texto("fecha_ultimo_comentario_fin").str[:10],
         "Razón": b["razon_bloqueo_fin"].fillna(""), "Equipo Responsable": b["equipo_responsable_fin"].fillna(""),
         "ETA": b["eta_fin"].fillna(""), "Próxima acción": b["proxima_accion_fin"].fillna(""),
     }).sort_values("Días bloqueado", ascending=False, na_position="last").reset_index(drop=True)

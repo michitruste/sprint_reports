@@ -143,3 +143,17 @@ class JiraClient:
         data = self._req("GET", f"/rest/api/2/issue/{key}",
                          params={"expand": "changelog", "fields": "status"})
         return (data.get("changelog") or {}).get("histories", [])
+
+    # ------------------------------------------------------------ comentarios
+    def last_comment(self, key: str) -> dict | None:
+        """Último comentario del ticket {created, author, body} o None si no tiene."""
+        data = self._req("GET", f"/rest/api/2/issue/{key}/comment",
+                         params={"orderBy": "-created", "maxResults": 100})
+        comentarios = data.get("comments", [])
+        if not comentarios:
+            return None
+        # se elige por fecha por si la instancia ignora orderBy
+        c = max(comentarios, key=lambda x: x.get("created", ""))
+        return {"created": c.get("created", ""),
+                "author": (c.get("author") or {}).get("displayName", ""),
+                "body": c.get("body", "")}

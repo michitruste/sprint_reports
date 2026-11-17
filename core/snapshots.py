@@ -18,7 +18,7 @@ COLUMNAS = [
     "status", "categoria", "status_category_jira", "assignee", "reporter", "priority",
     "componentes", "componente", "labels", "sprints", "sprint_actual",
     "num_sprints", "bloqueado", "flagged", "bloqueado_desde", "dias_bloqueado",
-    "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion",
+    "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion",
     "created", "updated", "resolutiondate", "parent",
 ]
 
@@ -146,6 +146,8 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
             "flagged": flagged,
             "bloqueado_desde": "",
             "dias_bloqueado": None,
+            "ultimo_comentario": "",        # se llena en extract() sólo para bloqueados
+            "fecha_ultimo_comentario": "",
             "razon_bloqueo": _val(fl.get(f.get("razon_bloqueo"))) if f.get("razon_bloqueo") else "",
             "equipo_responsable": _val(fl.get(f.get("equipo_responsable"))) if f.get("equipo_responsable") else "",
             "eta": _val(fl.get(f.get("eta"))) if f.get("eta") else "",
@@ -221,6 +223,18 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
             log(f"  aviso: no se pudo leer changelog de {key}: {e}")
             since = ""
         df.at[idx, "bloqueado_desde"] = since or df.at[idx, "updated"]
+        try:
+            com = client.last_comment(key)
+        except Exception as e:
+            log(f"  aviso: no se pudo leer comentarios de {key}: {e}")
+            com = None
+        if com:
+            texto = com["body"] if isinstance(com["body"], str) else _adf_text(com["body"])
+            texto = " ".join(texto.split())  # una sola línea para la tabla / CSV
+            if len(texto) > 500:
+                texto = texto[:497] + "..."
+            df.at[idx, "ultimo_comentario"] = f"{com['author']}: {texto}" if com["author"] else texto
+            df.at[idx, "fecha_ultimo_comentario"] = str(com["created"])[:19].replace("T", " ")
     df = add_days_blocked(df, ts)
 
     if not sprint:

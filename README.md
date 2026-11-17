@@ -6,7 +6,7 @@ las compara y genera el reporte de 5 páginas:
 1. **Sprint Summary** — committed, delivered, Say/Do, Engineering delivery, carry over, added scope, blocked
 2. **Breakdown por estado** — To Do, In Progress, Verifying, Ready for Acceptance, Done, Blocked (inicio vs cierre + flujo)
 3. **Breakdown por componente** — Automation, Framework (o los que configures)
-4. **Dashboard de blockers** — ticket, owner, componente, fecha de bloqueo, días bloqueado, razón, equipo, ETA, próxima acción
+4. **Dashboard de blockers** — ticket, owner, componente, fecha de bloqueo, días bloqueado, último comentario y su fecha, razón, equipo, ETA, próxima acción
 5. **Carry over analysis** — por motivo, componente y cuántos sprints lleva arrastrado
 
 Además: histórico de sprints, detalle por ticket, exportes **HTML / Excel / CSV** y CSV listos para **Power BI**.
@@ -119,6 +119,8 @@ Se agregan/editan en Configuración → Métricas y fórmulas.
 
 ### Blockers
 - **Fecha de bloqueo** sale del historial (changelog) de Jira: último paso a estado Blocked, flag o label.
+- **Último comentario / fecha**: el comentario más reciente del ticket en Jira (autor: texto), leído al
+  extraer. Sólo se consulta para los tickets bloqueados.
 - **Razón / Equipo / ETA / Próxima acción**: si tienen campo en Jira, configúralo en *Campos*; si no, se llenan
   directamente en la tabla de la página 4 y se guardan en `data/notas_blockers.csv`.
 

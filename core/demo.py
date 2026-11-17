@@ -15,6 +15,9 @@ TAREAS = ["Pipeline de regresión", "Refactor del runner", "Reporte de cobertura
 RAZONES = ["Esperando ambiente QA", "Dependencia de otro equipo", "Falta acceso a BD",
            "Bug en librería externa", "Pendiente definición de negocio"]
 EQUIPOS = ["DevOps", "Backend Core", "Seguridad", "Producto"]
+COMENTARIOS = ["Sigo esperando respuesta del equipo dueño.", "Se escaló con el líder técnico.",
+               "Ambiente caído desde ayer, ticket abierto con infraestructura.",
+               "Ya hay workaround, falta validarlo."]
 
 STATUS_POR_CAT = {"To Do": "To Do", "In Progress": "In Progress", "Verifying": "Verifying",
                   "Ready for Acceptance": "Ready for Acceptance", "Done": "Done", "Blocked": "Blocked"}
@@ -23,7 +26,11 @@ STATUS_POR_CAT = {"To Do": "To Do", "In Progress": "In Progress", "Verifying": "
 def _row(key, cat, comp, sprints, rnd, ts):
     bloq = cat == "Blocked"
     desde = (ts - timedelta(days=rnd.randint(1, 9))).strftime("%Y-%m-%d %H:%M:%S") if bloq else ""
+    con_comentario = bloq and rnd.random() < .8
     return {
+        "ultimo_comentario": f"{rnd.choice(NOMBRES[:-1])}: {rnd.choice(COMENTARIOS)}" if con_comentario else "",
+        "fecha_ultimo_comentario": (ts - timedelta(days=rnd.randint(0, 3), hours=rnd.randint(1, 8)))
+                                   .strftime("%Y-%m-%d %H:%M:%S") if con_comentario else "",
         "key": key, "summary": f"{rnd.choice(TAREAS)} ({comp})",
         "issue_type": rnd.choice(["Story", "Story", "Task", "Bug"]),
         "status": STATUS_POR_CAT[cat], "categoria": cat, "status_category_jira": "",

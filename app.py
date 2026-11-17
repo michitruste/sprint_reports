@@ -228,7 +228,8 @@ def pagina_reporte():
             edit = st.data_editor(
                 bl, hide_index=True, use_container_width=True, key="blk_editor",
                 disabled=[c for c in bl.columns if c not in ("Razón", "Equipo Responsable", "ETA", "Próxima acción")],
-                column_config={"Días bloqueado": st.column_config.NumberColumn(format="%d d")})
+                column_config={"Días bloqueado": st.column_config.NumberColumn(format="%d d"),
+                               "Último comentario": st.column_config.TextColumn(width="large")})
             if st.button("💾 Guardar notas de blockers", type="primary"):
                 save_notes(cfg, edit.rename(columns={"Ticket": "key", "Razón": "razon_bloqueo",
                                                      "Equipo Responsable": "equipo_responsable",
