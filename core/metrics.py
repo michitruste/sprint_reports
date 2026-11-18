@@ -11,6 +11,7 @@ Definitions (configurable in config.yaml -> metricas / formulas):
   carry_over           everything at close that is NOT delivered (moves to the next sprint)
   carry_over_committed only the committed part of carry_over
   blocked              blocked at close;  blocked_start = blocked at start
+  verifying            in the Verifying category at close;  verifying_start = at start
   total_end            everything present at close
   carry_in             start tickets that were already in previous sprints (counted by normalized
                        sprint name, so "QA - PI34.1" and "PI34.1 Automation" are one sprint)
@@ -26,10 +27,10 @@ import re
 import pandas as pd
 
 from .config import normaliza_sprint
-from .snapshots import opciones_sprint
+from .snapshots import CAT_VERIFYING, opciones_sprint
 
 VARIABLES = ["committed", "delivered", "engineering_done", "carry_over", "carry_over_committed",
-             "added", "added_delivered", "removed", "blocked", "blocked_start", "total_end", "carry_in"]
+             "added", "added_delivered", "removed", "blocked", "blocked_start", "verifying", "verifying_start", "total_end", "carry_in"]
 
 # Segments of the "Commitment vs outcome" chart (in this order, most to least advanced).
 SEG_ENTREGADO = "Delivered"
@@ -170,7 +171,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     e = _filtra(end, cfg)
     cols = ["key", "summary", "issue_type", "status", "categoria", "assignee", "reporter", "sprints",
             "componente", "num_sprints", "bloqueado", "bloqueado_desde", "dias_bloqueado",
-            "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority"]
+            "verificando_desde", "dias_verificando", "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority"]
     s = s[[c for c in cols if c in s.columns]].add_suffix("_ini").rename(columns={"key_ini": "key"})
     e = e[[c for c in cols if c in e.columns]].add_suffix("_fin").rename(columns={"key_fin": "key"})
     d = s.merge(e, on="key", how="outer", indicator=True)
@@ -199,6 +200,8 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     d["f_carry_over_committed"] = d["f_carry_over"] & d["f_committed"]
     d["f_blocked"] = d["en_cierre"] & d["bloqueado_fin"]
     d["f_blocked_start"] = d["en_inicio"] & d["bloqueado_ini"]
+    d["f_verifying"] = d["en_cierre"] & (cat_fin == CAT_VERIFYING)
+    d["f_verifying_start"] = d["en_inicio"] & (d["categoria_ini"].fillna("") == CAT_VERIFYING)
     d["f_total_end"] = d["en_cierre"]
     # previous sprints counted by normalized name: "QA - PI34.1" and "PI34.1 Automation" are one sprint
     actual = normaliza_sprint(start["sprint"].iloc[0], cfg) if "sprint" in start and len(start) else ""
@@ -345,7 +348,23 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         "ETA": b["eta_fin"].fillna(""), "Next action": b["proxima_accion_fin"].fillna(""),
     }).sort_values("Days blocked", ascending=False, na_position="last").reset_index(drop=True)
 
-    # --- page 5: carry over
+    # --- page 5: verifying (tickets in verification / QA at close)
+    v = d[d["f_verifying"]]
+    def texto_v(col):  # snapshots older than this page lack some columns
+        return v[col].fillna("").astype(str) if col in v else pd.Series("", index=v.index)
+    verifying = pd.DataFrame({
+        "Ticket": v["key"], "Summary": v["summary"], "Assignee": v["assignee"],
+        "Reporter": v["reporter"].fillna(""), "Component": v["componente"], "Status": v["status"],
+        "Origin": v["f_committed"].map({True: "Committed", False: "Added during sprint"}),
+        "Blocked": v["bloqueado_fin"].map({True: "Yes", False: ""}),
+        "Verifying since": texto_v("verificando_desde_fin").str[:10],
+        "Days in verifying": pd.to_numeric(v["dias_verificando_fin"], errors="coerce").astype("Int64")
+        if "dias_verificando_fin" in v else pd.Series(pd.NA, index=v.index, dtype="Int64"),
+        "Last comment": texto_v("ultimo_comentario_fin"),
+        "Last comment date": texto_v("fecha_ultimo_comentario_fin").str[:10],
+    }).sort_values("Days in verifying", ascending=False, na_position="last").reset_index(drop=True)
+
+    # --- page 6: carry over
     co = d[d["f_carry_over"]].copy()
     co["motivo"] = co.apply(lambda r: "Blocked" if r["bloqueado_fin"]
                             else MOTIVOS.get(r["categoria_fin"], r["categoria_fin"]), axis=1)
@@ -386,7 +405,8 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         "engineering_delivery_ratio": fx.get("engineering_delivery_ratio"),
     }
     return {"summary": summary, "formulas": formulas, "detalle": d, "composicion": composicion, "estados": status,
-            "flujo": flujo, "componentes": componentes, "blockers": blockers, "carry_over": carry,
+            "flujo": flujo, "componentes": componentes, "blockers": blockers, "verifying": verifying,
+            "carry_over": carry,
             "carry_in": carry_in}
 
 

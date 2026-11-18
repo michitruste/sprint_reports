@@ -17,12 +17,15 @@ TIPOS = ["inicio", "cierre", "intermedio"]
 TIPO_LABEL = {"inicio": "start", "cierre": "close", "intermedio": "mid-sprint"}
 TIPO_ALIAS = {"start": "inicio", "close": "cierre", "mid": "intermedio", "mid-sprint": "intermedio"}
 
+# Status category whose tickets get the "Verifying" page (time in verification + last comment).
+CAT_VERIFYING = "Verifying"
+
 COLUMNAS = [
     "sprint", "snapshot_tipo", "snapshot_ts", "key", "summary", "issue_type",
     "status", "categoria", "status_category_jira", "assignee", "reporter", "priority",
     "componentes", "componente", "labels", "sprints", "sprint_actual",
     "num_sprints", "bloqueado", "flagged", "bloqueado_desde", "dias_bloqueado",
-    "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion",
+    "verificando_desde", "dias_verificando", "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion",
     "created", "updated", "resolutiondate", "parent",
 ]
 
@@ -159,7 +162,9 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
             "flagged": flagged,
             "bloqueado_desde": "",
             "dias_bloqueado": None,
-            "ultimo_comentario": "",        # filled in extract() for blocked tickets only
+            "verificando_desde": "",
+            "dias_verificando": None,
+            "ultimo_comentario": "",        # filled in extract() for blocked / verifying tickets only
             "fecha_ultimo_comentario": "",
             "razon_bloqueo": _val(fl.get(f.get("razon_bloqueo"))) if f.get("razon_bloqueo") else "",
             "equipo_responsable": _val(fl.get(f.get("equipo_responsable"))) if f.get("equipo_responsable") else "",
@@ -192,6 +197,21 @@ def _blocked_since(histories: list[dict], cfg: dict) -> str:
                 nuevos = set(to_s.split()) - set(from_s.split())
                 if nuevos & blocked_labels:
                     last = h["created"]
+    return last[:19]
+
+
+def _category_since(histories: list[dict], cfg: dict, categoria: str) -> str:
+    """Date the ticket last moved into a status of `categoria` (from another category)."""
+    lookup = status_lookup(cfg)
+    last = ""
+    for h in sorted(histories, key=lambda h: h.get("created", "")):
+        for item in h.get("items", []):
+            if str(item.get("field", "")).lower() != "status":
+                continue
+            to_c = lookup.get(str(item.get("toString") or "").lower())
+            from_c = lookup.get(str(item.get("fromString") or "").lower())
+            if to_c == categoria and from_c != categoria:
+                last = h["created"]
     return last[:19]
 
 
@@ -280,16 +300,19 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
         from .reconstruct import sprints_desde_historial  # here: reconstruct imports this module
         historiales = sprints_desde_historial(cfg, client, issues, df, sprint, ts, log)
 
-    # blocked-since date from the changelog (blocked tickets only)
-    for idx in df.index[df["bloqueado"]]:
+    # blocked-since / verifying-since dates from the changelog + last comment (those tickets only)
+    verificando = df["categoria"] == CAT_VERIFYING
+    for idx in df.index[df["bloqueado"] | verificando]:
         key = df.at[idx, "key"]
         try:
             hist = historiales[key] if key in historiales else client.changelog(key)
-            since = _blocked_since(hist, cfg)
         except Exception as e:  # one changelog must not stop everything
             log(f"  warning: could not read the changelog of {key}: {e}")
-            since = ""
-        df.at[idx, "bloqueado_desde"] = since or df.at[idx, "updated"]
+            hist = []
+        if df.at[idx, "bloqueado"]:
+            df.at[idx, "bloqueado_desde"] = _blocked_since(hist, cfg) or df.at[idx, "updated"]
+        if verificando[idx]:
+            df.at[idx, "verificando_desde"] = _category_since(hist, cfg, CAT_VERIFYING) or df.at[idx, "updated"]
         try:
             com = client.last_comment(key)
         except Exception as e:
@@ -302,17 +325,19 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
                 texto = texto[:497] + "..."
             df.at[idx, "ultimo_comentario"] = f"{com['author']}: {texto}" if com["author"] else texto
             df.at[idx, "fecha_ultimo_comentario"] = str(com["created"])[:19].replace("T", " ")
-    df = add_days_blocked(df, ts)
+    df = add_days(df, ts)
 
     path = save_snapshot(df, cfg, sprint, tipo, ts)
     log(f"Snapshot saved to {path}")
     return df, path
 
 
-def add_days_blocked(df: pd.DataFrame, ts: datetime) -> pd.DataFrame:
-    since = pd.to_datetime(df["bloqueado_desde"].replace("", None), errors="coerce")
-    dias = (pd.Timestamp(ts) - since).dt.days
-    df["dias_bloqueado"] = dias.where(df["bloqueado"]).astype("Int64")
+def add_days(df: pd.DataFrame, ts: datetime) -> pd.DataFrame:
+    """Days blocked (blocked tickets) and days in verification (Verifying tickets) at moment ts."""
+    for desde, dias, mask in (("bloqueado_desde", "dias_bloqueado", df["bloqueado"]),
+                              ("verificando_desde", "dias_verificando", df["categoria"] == CAT_VERIFYING)):
+        since = pd.to_datetime(df[desde].replace("", None), errors="coerce")
+        df[dias] = (pd.Timestamp(ts) - since).dt.days.where(mask).astype("Int64")
     return df
 
 
@@ -386,7 +411,11 @@ def load_snapshot(path: str | Path) -> pd.DataFrame:
     # old snapshots have story_points: no longer used
     df = df.drop(columns=["story_points"], errors="ignore")
     df["num_sprints"] = pd.to_numeric(df["num_sprints"], errors="coerce").fillna(0).astype(int)
-    df["dias_bloqueado"] = pd.to_numeric(df["dias_bloqueado"], errors="coerce").astype("Int64")
+    for c in ("verificando_desde", "dias_verificando"):  # snapshots older than the Verifying page
+        if c not in df:
+            df[c] = ""
+    for c in ("dias_bloqueado", "dias_verificando"):
+        df[c] = pd.to_numeric(df[c], errors="coerce").astype("Int64")
     df["bloqueado"] = df["bloqueado"].astype(str).str.lower().isin(["true", "1", "yes"])
     return df
 

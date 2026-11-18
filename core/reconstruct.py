@@ -27,7 +27,8 @@ import pandas as pd
 
 from .config import build_jql, normaliza_sprint, status_lookup
 from .jira_client import JiraClient
-from .snapshots import (FUENTE_CHANGELOG, _adf_text, _blocked_since, add_days_blocked, categoria_de,
+from .snapshots import (CAT_VERIFYING, FUENTE_CHANGELOG, _adf_text, _blocked_since, _category_since, add_days,
+                        categoria_de,
                         client_from_env, es_bloqueado, normalize, parse_sprints, requested_fields,
                         save_snapshot)
 
@@ -275,6 +276,7 @@ def _fila_en(base: dict, hist: list[dict], periodos: list[dict], t: pd.Timestamp
         "bloqueado": es_bloqueado(categoria, flagged, labels, bloqueo, blocked_labels),
         "sprints": "; ".join(s["name"] for s in sprints), "sprint_actual": sprint_actual["name"],
         "num_sprints": len(sprints), "bloqueado_desde": "", "dias_bloqueado": None,
+        "verificando_desde": "", "dias_verificando": None,
         "ultimo_comentario": "", "fecha_ultimo_comentario": "",
         "updated": "", "resolutiondate": base["resolutiondate"] if (ts(base["resolutiondate"]) or t) <= t else "",
     })
@@ -282,6 +284,9 @@ def _fila_en(base: dict, hist: list[dict], periodos: list[dict], t: pd.Timestamp
         antes = [h for h in hist if (ts(h.get("created")) or t) <= t]
         desde = _blocked_since(antes, cfg)
         fila["bloqueado_desde"] = desde or _texto_local(t)
+    if categoria == CAT_VERIFYING:
+        antes = [h for h in hist if (ts(h.get("created")) or t) <= t]
+        fila["verificando_desde"] = _category_since(antes, cfg, CAT_VERIFYING) or _texto_local(t)
     return fila
 
 
@@ -424,7 +429,7 @@ def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=pr
                        and en_sprint(periodos, s["id"], s["complete"])), None) if completo else None
         if en_fin:
             fila = _fila_en(base, hist, periodos, en_fin["complete"], en_fin, catalogo, cfg, estados, lookup)
-            if fila["bloqueado"]:
+            if fila["bloqueado"] or fila["categoria"] == CAT_VERIFYING:
                 try:
                     fila["ultimo_comentario"], fila["fecha_ultimo_comentario"] = \
                         _ultimo_comentario_antes(client, key, en_fin["complete"])
@@ -436,12 +441,12 @@ def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=pr
     out = {"sprint": sprint, "inicio": None, "cierre": None,
            "tickets_inicio": len(filas_ini), "tickets_cierre": len(filas_fin) if completo else None}
     t_ini = _local(min(s["start"] for s in grupo) + margen)
-    df_ini = add_days_blocked(pd.DataFrame(filas_ini, columns=cols), t_ini)
+    df_ini = add_days(pd.DataFrame(filas_ini, columns=cols), t_ini)
     out["inicio"] = save_snapshot(df_ini, cfg, sprint, "inicio", t_ini, fuente=FUENTE_CHANGELOG)
     log(f"Start rebuilt: {len(df_ini)} tickets → {out['inicio']}")
     if completo:
         t_fin = _local(max(s["complete"] for s in grupo))
-        df_fin = add_days_blocked(pd.DataFrame(filas_fin, columns=cols), t_fin)
+        df_fin = add_days(pd.DataFrame(filas_fin, columns=cols), t_fin)
         out["cierre"] = save_snapshot(df_fin, cfg, sprint, "cierre", t_fin, fuente=FUENTE_CHANGELOG)
         log(f"Close rebuilt: {len(df_fin)} tickets → {out['cierre']}")
     else:

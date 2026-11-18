@@ -1,13 +1,15 @@
 # Sprint Report — Jira → sprint start and close metrics
 
 An app that takes a "snapshot" of a Jira filter at the **start** and at the **close** of the sprint,
-compares them and builds a 5-page report:
+compares them and builds a 6-page report:
 
 1. **Sprint Summary** — committed, carried-in carry over, delivered, Say/Do, Engineering delivery, carry over, added scope, blocked
 2. **Breakdown by status** — To Do, In Progress, Verifying, Ready for Acceptance, Done, Blocked (start vs close + flow)
 3. **Breakdown by component** — Automation, Framework (or whichever you configure)
 4. **Blockers dashboard** — ticket, assignee, reporter, component, blocked since, days blocked, last comment and its date, reason, owning team, ETA, next action
-5. **Carry over analysis** — by reason, component and how many sprints it has been carried; plus the
+5. **Verifying** — tickets in verification (QA) at close: assignee, reporter, component, committed or added,
+   whether it is also blocked, verifying since, days in verifying, last comment and its date
+6. **Carry over analysis** — by reason, component and how many sprints it has been carried; plus the
    *carried-in* carry over (committed tickets that already came from previous sprints), visible from the start snapshot
 
 Also: sprint history (with a sprint selector to compare carry over), per-ticket detail, **HTML / Excel / CSV**
@@ -141,6 +143,7 @@ Every extraction regenerates `data/powerbi/`:
 | `sprint_summary.csv` | 1 row per sprint with every metric and formula (trends); `start_source`/`end_source` = snapshot or changelog |
 | `ticket_detail.csv` | Every ticket of the sprint: category at start/close and outcome |
 | `blockers.csv` | Blockers at the close of each sprint |
+| `verifying.csv` | Tickets in verification (Verifying) at the close of each sprint |
 | `carry_over.csv` | Carry over of each sprint with its reason |
 | `carried_in.csv` | Committed tickets that came from previous sprints |
 | `snapshots.csv` | All raw snapshots stacked (`snapshot_source` = snapshot or changelog) |
@@ -174,9 +177,14 @@ Add or edit them in Settings → Metrics & formulas.
 ### Blockers
 - **Blocked since** comes from the Jira history (changelog): the last move to Blocked status, flag or label.
 - **Last comment / date**: the most recent comment of the ticket in Jira (author: text), read during
-  extraction. It is only fetched for blocked tickets.
+  extraction. It is only fetched for blocked and Verifying tickets.
 - **Reason / Owning team / ETA / Next action**: if they have a field in Jira, set it in *Fields*; otherwise fill
   them in directly in the page 4 table and they are saved to `data/notas_blockers.csv`.
+
+### Verifying
+- Tickets whose status is in the **Verifying** category (Settings → Statuses) at close.
+- **Verifying since** comes from the changelog: the last time the status moved into that category from another one.
+  Snapshots taken before this page existed show it empty.
 
 ## Structure
 ```

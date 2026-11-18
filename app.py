@@ -227,7 +227,7 @@ def pagina_reporte():
                            f"{nombre}_detail.csv", "text/csv")
 
     tabs = st.tabs(["1 · Sprint Summary", "2 · By status", "3 · By component", "4 · Blockers",
-                    "5 · Carry over", "📈 History", "🔎 Detail"])
+                    "5 · Verifying", "6 · Carry over", "📈 History", "🔎 Detail"])
 
     # ---------------------------------------------------------------- 1
     with tabs[0]:
@@ -243,7 +243,7 @@ def pagina_reporte():
                     f"{s['carry_in'] / s['committed']:.0%} of commitment" if s["committed"] else None,
                     delta_color="off", delta_arrow="off",
                     help="Committed tickets that were already in previous sprints (Jira Sprint field). "
-                         "Details in tab 5 · Carry over.")
+                         "Details in tab 6 · Carry over.")
         resultado(k[2], "Delivered", f"{s['delivered']} tickets")
         resultado(k[3], "Say/Do ratio", pct(sd),
                   None if sd is None else f"{(sd - m.get('meta_say_do', .8)) * 100:+.1f} pp vs target")
@@ -355,6 +355,27 @@ def pagina_reporte():
 
     # ---------------------------------------------------------------- 5
     with tabs[4]:
+        vf = rep["verifying"]
+        k = st.columns(4)
+        k[0].metric("Tickets in verifying", len(vf))
+        k[1].metric("In verifying at start", s["verifying_start"])
+        dias = pd.to_numeric(vf["Days in verifying"], errors="coerce") if len(vf) else pd.Series(dtype=float)
+        k[2].metric("Average days in verifying", f"{dias.mean():.1f}" if dias.notna().any() else "—")
+        k[3].metric("Max days in verifying", f"{dias.max():.0f}" if dias.notna().any() else "—")
+        if vf.empty:
+            st.success("No tickets in verification in this snapshot 🎉")
+        else:
+            st.caption("Tickets whose status is in the **Verifying** category (⚙️ Settings → Statuses). "
+                       "*Days in verifying* counts from the last time the ticket entered that category.")
+            st.dataframe(vf, hide_index=True, use_container_width=True,
+                         column_config={"Days in verifying": st.column_config.NumberColumn(format="%d d"),
+                                        "Last comment": st.column_config.TextColumn(width="large")})
+            bar_chart(list(vf["Ticket"]),
+                      {"Days in verifying": [float(x) if pd.notna(x) else 0 for x in vf["Days in verifying"]]},
+                      horizontal=True, height=max(220, 34 * len(vf)), unit=" days")
+
+    # ---------------------------------------------------------------- 6
+    with tabs[5]:
         co = rep["carry_over"]
         if sin_cierre:
             st.info("Carry over is calculated at sprint **close**: the tickets still in the sprint that did not "
@@ -366,11 +387,11 @@ def pagina_reporte():
                 carry_in_tabla(rep["carry_in"], s)
 
     # ------------------------------------------------------------ history
-    with tabs[5]:
+    with tabs[6]:
         historico_tab(lst, m)
 
     # --------------------------------------------------------------- detail
-    with tabs[6]:
+    with tabs[7]:
         d = detail_table(rep["detalle"])
         filtro = st.multiselect("Outcome", sorted(d["outcome"].unique()), default=sorted(d["outcome"].unique()))
         st.dataframe(d[d["outcome"].isin(filtro)], hide_index=True, use_container_width=True)
@@ -912,6 +933,7 @@ def pagina_ayuda():
 | **Added scope** | Tickets present at close that were not there at start |
 | **Removed** | Present at start, no longer present at close |
 | **Blocked** | At close: *Blocked* category, flag, or blocking label |
+| **Verifying** | At close: status in the *Verifying* category; days counted from when it last entered it |
 
 Everything is measured in **number of tickets**. Adjust it in ⚙️ Settings (which statuses count, formulas).
 

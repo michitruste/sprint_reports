@@ -16,7 +16,8 @@ from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, op
 SNAPSHOT_COLUMNS = {
     "snapshot_tipo": "snapshot_type", "categoria": "category", "componentes": "components",
     "componente": "component", "sprint_actual": "current_sprint", "bloqueado": "blocked",
-    "bloqueado_desde": "blocked_since", "dias_bloqueado": "days_blocked", "ultimo_comentario": "last_comment",
+    "bloqueado_desde": "blocked_since", "dias_bloqueado": "days_blocked",
+    "verificando_desde": "verifying_since", "dias_verificando": "days_verifying", "ultimo_comentario": "last_comment",
     "fecha_ultimo_comentario": "last_comment_date", "razon_bloqueo": "block_reason",
     "equipo_responsable": "owning_team", "proxima_accion": "next_action",
 }
@@ -33,6 +34,7 @@ def export_powerbi(cfg: dict) -> list[str]:
       sprint_summary.csv     one row per sprint with every metric and formula
       ticket_detail.csv      start vs close comparison per ticket and its outcome
       blockers.csv           blocked tickets at the close of each sprint
+      verifying.csv          tickets in verification (Verifying) at the close of each sprint
       carry_over.csv         carry over of each sprint
       carried_in.csv         committed tickets that came from previous sprints
     """
@@ -53,7 +55,7 @@ def export_powerbi(cfg: dict) -> list[str]:
     todos["snapshot_tipo"] = todos["snapshot_tipo"].map(lambda x: TIPO_LABEL.get(x, x))
     todos.rename(columns=SNAPSHOT_COLUMNS).to_csv(out / "snapshots.csv", index=False, encoding="utf-8-sig")
 
-    detalles, blockers, carry, carry_in = [], [], [], []
+    detalles, blockers, verifying, carry, carry_in = [], [], [], [], []
     for sprint, g in lst.groupby("sprint"):
         ini, fin = opciones_sprint(g)  # real snapshots first, then rebuilt from the Jira history
         if ini.empty:
@@ -64,14 +66,16 @@ def export_powerbi(cfg: dict) -> list[str]:
         det = detail_table(rep["detalle"])
         det.insert(0, "sprint", sprint)
         detalles.append(det)
-        for df, acc in ((rep["blockers"], blockers), (rep["carry_over"], carry), (rep["carry_in"], carry_in)):
+        for df, acc in ((rep["blockers"], blockers), (rep["verifying"], verifying), (rep["carry_over"], carry),
+                        (rep["carry_in"], carry_in)):
             df = df.copy()
             df.insert(0, "sprint", sprint)
             acc.append(df)
 
     hist = history(cfg, lst, load_snapshot)
     hist.to_csv(out / "sprint_summary.csv", index=False, encoding="utf-8-sig")
-    for name, parts in (("ticket_detail", detalles), ("blockers", blockers), ("carry_over", carry),
+    for name, parts in (("ticket_detail", detalles), ("blockers", blockers), ("verifying", verifying),
+                        ("carry_over", carry),
                         ("carried_in", carry_in)):
         (pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()) \
             .to_csv(out / f"{name}.csv", index=False, encoding="utf-8-sig")
@@ -92,7 +96,8 @@ def to_excel(rep: dict) -> bytes:
          ("Engineering done (tickets)", r(s["engineering_done"])),
          ("Carry over (tickets)", r(s["carry_over"])),
          ("Added scope (tickets)", r(s["added"])),
-         ("Removed (tickets)", r(s["removed"])), ("Blocked (tickets)", s["blocked"])]
+         ("Removed (tickets)", r(s["removed"])), ("Blocked (tickets)", s["blocked"]),
+         ("In verifying (tickets)", s["verifying"])]
         + [(f["nombre"], f["texto"]) for f in rep["formulas"]],
         columns=["Metric", "Value"])
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
@@ -101,8 +106,9 @@ def to_excel(rep: dict) -> bytes:
         rep["flujo"].to_excel(xw, sheet_name="2b Flow start-close")
         rep["componentes"].to_excel(xw, sheet_name="3 By component", index=False)
         rep["blockers"].to_excel(xw, sheet_name="4 Blockers", index=False)
-        rep["carry_over"].to_excel(xw, sheet_name="5 Carry over", index=False)
-        rep["carry_in"].to_excel(xw, sheet_name="5b Carried-in", index=False)
+        rep["verifying"].to_excel(xw, sheet_name="5 Verifying", index=False)
+        rep["carry_over"].to_excel(xw, sheet_name="6 Carry over", index=False)
+        rep["carry_in"].to_excel(xw, sheet_name="6b Carried-in", index=False)
         detail_table(rep["detalle"]).to_excel(xw, sheet_name="Detail", index=False)
         for ws in xw.book.worksheets:
             for col in ws.columns:
@@ -235,8 +241,8 @@ def to_html(rep: dict, cfg: dict) -> str:
     titulo_comp = ("Status at start (the outcome will show with the close snapshot)" if sin else
                    "Commitment vs outcome (how " + ("each ticket is doing to date)" if s["cierre_tipo"] == "intermedio"
                                                    else "each ticket ended at close)"))
-    co_titulo = ("5 · Carry over analysis (calculated at close)" if sin else
-                 f"5 · Carry over analysis ({len(rep['carry_over'])} tickets)")
+    co_titulo = ("6 · Carry over analysis (calculated at close)" if sin else
+                 f"6 · Carry over analysis ({len(rep['carry_over'])} tickets)")
     co = rep["carry_over"]
     co_bars = _bars([(k, [v]) for k, v in co.groupby("Reason")["Ticket"].count().sort_values(ascending=False).items()],
                     ["Tickets"]) if len(co) else ""
@@ -300,6 +306,9 @@ Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
 
 <h2>4 · Blockers dashboard ({len(rep['blockers'])})</h2>
 <div class="scroll">{_table(rep['blockers'])}</div>
+
+<h2>5 · Verifying ({len(rep['verifying'])})</h2>
+<div class="scroll">{_table(rep['verifying'])}</div>
 
 <h2>{html.escape(co_titulo)}</h2>
 <div class="grid2"><div><h3 class="muted" style="font-size:14px">By reason</h3>{co_bars}</div>

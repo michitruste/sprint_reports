@@ -24,9 +24,10 @@ STATUS_POR_CAT = {"To Do": "To Do", "In Progress": "In Progress", "Verifying": "
 
 
 def _row(key, cat, comp, sprints, rnd, ts):
-    bloq = cat == "Blocked"
+    bloq, verif = cat == "Blocked", cat == "Verifying"
     desde = (ts - timedelta(days=rnd.randint(1, 9))).strftime("%Y-%m-%d %H:%M:%S") if bloq else ""
-    con_comentario = bloq and rnd.random() < .8
+    v_desde = (ts - timedelta(days=rnd.randint(0, 6), hours=rnd.randint(1, 8))).strftime("%Y-%m-%d %H:%M:%S")         if verif else ""
+    con_comentario = (bloq or verif) and rnd.random() < .8
     return {
         "ultimo_comentario": f"{rnd.choice(NOMBRES[:-1])}: {rnd.choice(COMENTARIOS)}" if con_comentario else "",
         "fecha_ultimo_comentario": (ts - timedelta(days=rnd.randint(0, 3), hours=rnd.randint(1, 8)))
@@ -39,6 +40,8 @@ def _row(key, cat, comp, sprints, rnd, ts):
         "sprints": "; ".join(sprints), "sprint_actual": sprints[-1], "num_sprints": len(sprints),
         "bloqueado": bloq, "flagged": "", "bloqueado_desde": desde,
         "dias_bloqueado": (ts - datetime.strptime(desde, "%Y-%m-%d %H:%M:%S")).days if bloq else None,
+        "verificando_desde": v_desde,
+        "dias_verificando": (ts - datetime.strptime(v_desde, "%Y-%m-%d %H:%M:%S")).days if verif else None,
         "razon_bloqueo": rnd.choice(RAZONES) if bloq and rnd.random() < .6 else "",
         "equipo_responsable": rnd.choice(EQUIPOS) if bloq and rnd.random() < .6 else "",
         "eta": "", "proxima_accion": "", "created": "", "updated": ts.strftime("%Y-%m-%d %H:%M:%S"),
