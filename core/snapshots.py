@@ -393,16 +393,20 @@ def opciones_sprint(g: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Start and close/mid options of ONE sprint (rows of list_snapshots), best option first.
 
     Start: real snapshots before rebuilt ones, oldest first.
-    Close: real close, then rebuilt close, then real mid-sprint (latest first in each group).
+    Close: real close, then rebuilt close, then real mid-sprint (latest first in each group),
+    only those taken after the first start option.
     """
-    if g.empty:
-        return g, g
-    rebuilt = g["fuente"].eq(FUENTE_CHANGELOG) if "fuente" in g else pd.Series(False, index=g.index)
-    ini = g[g["tipo"] == "inicio"].assign(_r=rebuilt).sort_values(["_r", "fecha"]).drop(columns="_r")
-    fin = g[g["tipo"].isin(["cierre", "intermedio"])].assign(_r=rebuilt)
-    rango = (fin["tipo"] != "cierre") * 2 + fin["_r"].astype(int)  # 0 real close, 1 rebuilt, 2+ mid
-    fin = fin.assign(_k=rango, _f=fin["fecha"]).sort_values(["_k", "_f"], ascending=[True, False])
-    return ini, fin.drop(columns=["_r", "_k", "_f"])
+    def rebuilt(df):  # computed on each subset: assigning a Series to an EMPTY frame adds phantom rows
+        return df["fuente"].eq(FUENTE_CHANGELOG).astype(int) if "fuente" in df else 0
+
+    ini = g[g["tipo"] == "inicio"]
+    ini = ini.assign(_r=rebuilt(ini)).sort_values(["_r", "fecha"]).drop(columns="_r")
+    fin = g[g["tipo"].isin(["cierre", "intermedio"])]
+    if len(ini) and str(ini["fecha"].iloc[0]):  # a close must be taken after the start
+        fin = fin[(fin["fecha"].astype(str) > str(ini["fecha"].iloc[0])) | (fin["fecha"].astype(str) == "")]
+    fin = fin.assign(_k=(fin["tipo"] != "cierre").astype(int) * 2 + rebuilt(fin))  # 0 real close, 1 rebuilt, 2+ mid
+    fin = fin.sort_values(["_k", "fecha"], ascending=[True, False]).drop(columns="_k")
+    return ini, fin
 
 
 def load_snapshot(path: str | Path) -> pd.DataFrame:

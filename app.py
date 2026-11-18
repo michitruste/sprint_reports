@@ -186,9 +186,13 @@ def pagina_reporte():
     label = lambda r: (f"{tipo_txt(r['tipo'])} · {r['fecha']} ({r['tickets']} tickets)"
                        + (" · from Jira history" if r.get("fuente") == FUENTE_CHANGELOG else ""))
     ini_lbl = {label(r): r["archivo"] for _, r in ini_opts.iterrows()}
-    fin_lbl = {label(r): r["archivo"] for _, r in fin_opts.iterrows()}
-    fin_lbl["— no close (start only) —"] = None
     sel_ini = st.sidebar.selectbox("Start snapshot", list(ini_lbl))
+    # close options: only snapshots taken AFTER the chosen start (never the start itself, e.g. a
+    # sprint without start uses a mid-sprint one as start)
+    fecha_ini = str(ini_opts.loc[ini_opts["archivo"] == ini_lbl[sel_ini], "fecha"].iloc[0])
+    fin_lbl = {label(r): r["archivo"] for _, r in fin_opts.iterrows()
+               if r["archivo"] != ini_lbl[sel_ini] and (not fecha_ini or not r["fecha"] or str(r["fecha"]) > fecha_ini)}
+    fin_lbl["— no close (start only) —"] = None
     sel_fin = st.sidebar.selectbox("Close snapshot", list(fin_lbl))
 
     if any(p and str(p).endswith("_changelog.csv") for p in (ini_lbl[sel_ini], fin_lbl[sel_fin])):
@@ -633,6 +637,7 @@ def pagina_extraccion():
             ok = st.checkbox("I confirm I want to delete it (cannot be undone)")
             if st.button("Delete", disabled=not ok):
                 os.remove(opts[sel])
+                export_powerbi(cfg)  # the Power BI CSVs must not keep the deleted snapshot
                 st.rerun()
 
     st.subheader("Power BI")
