@@ -1,4 +1,4 @@
-"""Extracción desde Jira -> tabla plana -> snapshot CSV (inicio / cierre / intermedio)."""
+"""Jira extraction -> flat table -> snapshot CSV (start / close / mid-sprint)."""
 from __future__ import annotations
 
 import re
@@ -11,7 +11,11 @@ import pandas as pd
 from .config import build_jql, data_dir, load_env, normaliza_sprint, status_lookup
 from .jira_client import BASE_FIELDS, JiraClient
 
+# Internal snapshot types (kept in Spanish: they are part of existing file names and scheduled tasks).
 TIPOS = ["inicio", "cierre", "intermedio"]
+# How each type is shown to people, and English aliases accepted on the command line.
+TIPO_LABEL = {"inicio": "start", "cierre": "close", "intermedio": "mid-sprint"}
+TIPO_ALIAS = {"start": "inicio", "close": "cierre", "mid": "intermedio", "mid-sprint": "intermedio"}
 
 COLUMNAS = [
     "sprint", "snapshot_tipo", "snapshot_ts", "key", "summary", "issue_type",
@@ -23,14 +27,14 @@ COLUMNAS = [
 ]
 
 
-# ---------------------------------------------------------------- utilidades
+# ---------------------------------------------------------------- utilities
 def slug(text: str) -> str:
     s = re.sub(r"[^\w\-. ]", "", str(text)).strip().replace(" ", "_")
-    return s or "sin_nombre"
+    return s or "no_name"
 
 
 def _val(v):
-    """Convierte cualquier valor de campo de Jira en texto legible."""
+    """Turns any Jira field value into readable text."""
     if v is None:
         return ""
     if isinstance(v, list):
@@ -56,7 +60,7 @@ def _adf_text(node) -> str:
 
 
 def parse_sprints(raw) -> list[dict]:
-    """Normaliza el campo Sprint (Cloud = dicts, Server = strings greenhopper)."""
+    """Normalizes the Sprint field (Cloud = dicts, Server = greenhopper strings)."""
     out = []
     for s in raw or []:
         if isinstance(s, dict):
@@ -91,15 +95,15 @@ def componente_de(row_components: list[str], labels: list[str], field_val: str, 
     for cand in candidatos:
         if cand and cand.lower() in low:
             return low[cand.lower()]
-    # coincidencia parcial (ej. "Test Automation" -> Automation)
+    # partial match (e.g. "Test Automation" -> Automation)
     for cand in candidatos:
         for v in valores:
             if cand and v.lower() in cand.lower():
                 return v
-    return c.get("sin_componente", "Otro")
+    return c.get("sin_componente", "Other")
 
 
-# ------------------------------------------------------------- normalización
+# ------------------------------------------------------------- normalization
 def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFrame:
     f = cfg.get("campos", {})
     lookup = status_lookup(cfg)
@@ -111,7 +115,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
         status = _val(fl.get("status"))
         cat_jira = str(((fl.get("status") or {}).get("statusCategory") or {}).get("key", ""))
         categoria = lookup.get(status.lower())
-        if not categoria:  # estado no mapeado -> por statusCategory
+        if not categoria:  # unmapped status -> use statusCategory
             categoria = {"new": "To Do", "indeterminate": "In Progress",
                          "done": "Done"}.get(cat_jira.lower(), "In Progress")
         comps = [c.get("name", "") for c in fl.get("components") or []]
@@ -133,7 +137,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
             "status": status,
             "categoria": categoria,
             "status_category_jira": cat_jira,
-            "assignee": _val(fl.get("assignee")) or "Sin asignar",
+            "assignee": _val(fl.get("assignee")) or "Unassigned",
             "reporter": _val(fl.get("reporter")),
             "priority": _val(fl.get("priority")),
             "componentes": "; ".join(comps),
@@ -146,7 +150,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
             "flagged": flagged,
             "bloqueado_desde": "",
             "dias_bloqueado": None,
-            "ultimo_comentario": "",        # se llena en extract() sólo para bloqueados
+            "ultimo_comentario": "",        # filled in extract() for blocked tickets only
             "fecha_ultimo_comentario": "",
             "razon_bloqueo": _val(fl.get(f.get("razon_bloqueo"))) if f.get("razon_bloqueo") else "",
             "equipo_responsable": _val(fl.get(f.get("equipo_responsable"))) if f.get("equipo_responsable") else "",
@@ -162,7 +166,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
 
 
 def _blocked_since(histories: list[dict], cfg: dict) -> str:
-    """Fecha de la última vez que el ticket entró en bloqueo según el changelog."""
+    """Date of the last time the ticket became blocked, according to the changelog."""
     blocked_status = {s.lower() for s in (cfg.get("mapeo_estados", {}).get("Blocked") or [])}
     blocked_labels = {str(x).lower() for x in cfg.get("bloqueo", {}).get("labels", [])}
     last = ""
@@ -182,7 +186,7 @@ def _blocked_since(histories: list[dict], cfg: dict) -> str:
     return last[:19]
 
 
-# ----------------------------------------------------------------- extracción
+# ----------------------------------------------------------------- extraction
 def client_from_env(cfg: dict) -> JiraClient:
     env = load_env()
     j = cfg.get("jira", {})
@@ -195,16 +199,15 @@ ORDEN_ESTADO_SPRINT = {"active": 0, "future": 1, "closed": 2}
 
 
 def sprints_en_filtro(cfg: dict, client: JiraClient | None = None) -> list[dict]:
-    """Sprints que aparecen en el campo Sprint de los tickets del filtro/JQL.
+    """Sprints that appear in the Sprint field of the filter/JQL tickets.
 
-    Devuelve [{id, name, state, originales}] sin repetir (name normalizado, originales = como
-    viene en Jira): activos primero, luego futuros y cerrados,
-    cada grupo del más reciente al más viejo (id de Jira).
-    Lanza ValueError si el JQL necesita {sprint} (no se puede consultar sin el nombre).
+    Returns [{id, name, state, originales}] without duplicates (name normalized, originales = as
+    it comes from Jira): active first, then future and closed, each group newest to oldest (Jira id).
+    Raises ValueError if the JQL needs {sprint} (it cannot be queried without the name).
     """
     campo = cfg.get("campos", {}).get("sprint")
     if not campo:
-        raise ValueError("Configura el ID del campo Sprint en ⚙️ Configuración → Campos.")
+        raise ValueError("Set the Sprint field ID in ⚙️ Settings → Fields.")
     jql = build_jql(cfg)
     client = client or client_from_env(cfg)
     issues = client.search(jql, [campo], int(cfg.get("jira", {}).get("page_size", 100)))
@@ -214,7 +217,7 @@ def sprints_en_filtro(cfg: dict, client: JiraClient | None = None) -> list[dict]
         except (TypeError, ValueError):
             return 0
 
-    # se agrupa por nombre normalizado ("QA PI34.1" y "PI34.1 Automation" -> "PI34.1")
+    # grouped by normalized name ("QA PI34.1" and "PI34.1 Automation" -> "PI34.1")
     vistos: dict[str, dict] = {}
     for it in issues:
         for s in parse_sprints((it.get("fields") or {}).get(campo)):
@@ -225,7 +228,7 @@ def sprints_en_filtro(cfg: dict, client: JiraClient | None = None) -> list[dict]
             if s["name"] not in v["originales"]:
                 v["originales"].append(s["name"])
             if ORDEN_ESTADO_SPRINT.get(s["state"], 3) < ORDEN_ESTADO_SPRINT.get(v["state"], 3):
-                v["state"] = s["state"]  # si alguna variante está activa, el sprint está activo
+                v["state"] = s["state"]  # if any variant is active, the sprint is active
             if _id(s) > _id(v):
                 v["id"] = s["id"]
     return sorted(vistos.values(), key=lambda s: (ORDEN_ESTADO_SPRINT.get(s["state"], 3), -_id(s)))
@@ -242,35 +245,36 @@ def requested_fields(cfg: dict) -> list[str]:
 
 def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient | None = None,
             log=print) -> tuple[pd.DataFrame, Path]:
-    """Corre la extracción completa y guarda el snapshot. Devuelve (df, ruta)."""
+    """Runs the full extraction and saves the snapshot. Returns (df, path)."""
+    tipo = TIPO_ALIAS.get(tipo, tipo)
     if tipo not in TIPOS:
-        raise ValueError(f"tipo debe ser uno de {TIPOS}")
+        raise ValueError(f"snapshot type must be one of {list(TIPO_ALIAS)} (or {TIPOS})")
     client = client or client_from_env(cfg)
     jql = build_jql(cfg, sprint)
     log(f"JQL: {jql}")
     issues = client.search(jql, requested_fields(cfg), int(cfg["jira"].get("page_size", 100)),
-                           progress=lambda n: log(f"  {n} tickets descargados..."))
+                           progress=lambda n: log(f"  {n} tickets downloaded..."))
     ts = datetime.now()
     df = normalize(issues, cfg, ts)
-    log(f"{len(df)} tickets normalizados.")
+    log(f"{len(df)} tickets normalized.")
 
-    # fecha de bloqueo desde el changelog (sólo para los bloqueados)
+    # blocked-since date from the changelog (blocked tickets only)
     for idx in df.index[df["bloqueado"]]:
         key = df.at[idx, "key"]
         try:
             since = _blocked_since(client.changelog(key), cfg)
-        except Exception as e:  # no detenemos todo por un changelog
-            log(f"  aviso: no se pudo leer changelog de {key}: {e}")
+        except Exception as e:  # one changelog must not stop everything
+            log(f"  warning: could not read the changelog of {key}: {e}")
             since = ""
         df.at[idx, "bloqueado_desde"] = since or df.at[idx, "updated"]
         try:
             com = client.last_comment(key)
         except Exception as e:
-            log(f"  aviso: no se pudo leer comentarios de {key}: {e}")
+            log(f"  warning: could not read the comments of {key}: {e}")
             com = None
         if com:
             texto = com["body"] if isinstance(com["body"], str) else _adf_text(com["body"])
-            texto = " ".join(texto.split())  # una sola línea para la tabla / CSV
+            texto = " ".join(texto.split())  # single line for the table / CSV
             if len(texto) > 500:
                 texto = texto[:497] + "..."
             df.at[idx, "ultimo_comentario"] = f"{com['author']}: {texto}" if com["author"] else texto
@@ -280,10 +284,10 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
     if not sprint:
         nombres = [normaliza_sprint(s, cfg) for s in df["sprint_actual"] if s]
         sprint = Counter(nombres).most_common(1)[0][0] if nombres else f"Sprint_{ts:%Y%m%d}"
-        log(f"Sprint detectado: {sprint}")
+        log(f"Detected sprint: {sprint}")
     sprint = normaliza_sprint(sprint, cfg)  # "QA - PI34.1 Automation" -> "PI34.1"
     path = save_snapshot(df, cfg, sprint, tipo, ts)
-    log(f"Snapshot guardado en {path}")
+    log(f"Snapshot saved to {path}")
     return df, path
 
 
@@ -294,7 +298,7 @@ def add_days_blocked(df: pd.DataFrame, ts: datetime) -> pd.DataFrame:
     return df
 
 
-# ------------------------------------------------------------ almacenamiento
+# ------------------------------------------------------------ storage
 def snapshots_dir(cfg: dict) -> Path:
     d = data_dir(cfg) / "snapshots"
     d.mkdir(parents=True, exist_ok=True)
@@ -324,7 +328,7 @@ def list_snapshots(cfg: dict) -> pd.DataFrame:
             sprint, ts = p.parent.name, ""
         tipo = p.stem.split("_")[0]
         n = sum(1 for _ in open(p, encoding="utf-8-sig")) - 1
-        # normalizado: snapshots viejos con el nombre largo se juntan con los nuevos del mismo sprint
+        # normalized: old snapshots with the long name are grouped with new ones of the same sprint
         rows.append({"sprint": normaliza_sprint(sprint, cfg), "tipo": tipo, "fecha": ts, "tickets": n, "archivo": str(p)})
     df = pd.DataFrame(rows, columns=["sprint", "tipo", "fecha", "tickets", "archivo"])
     return df.sort_values(["fecha"], ascending=False) if len(df) else df
@@ -333,7 +337,7 @@ def list_snapshots(cfg: dict) -> pd.DataFrame:
 def load_snapshot(path: str | Path) -> pd.DataFrame:
     df = pd.read_csv(path, encoding="utf-8-sig", keep_default_na=False,
                      dtype={"key": str, "eta": str})
-    # snapshots viejos traen story_points: ya no se usan
+    # old snapshots have story_points: no longer used
     df = df.drop(columns=["story_points"], errors="ignore")
     df["num_sprints"] = pd.to_numeric(df["num_sprints"], errors="coerce").fillna(0).astype(int)
     df["dias_bloqueado"] = pd.to_numeric(df["dias_bloqueado"], errors="coerce").astype("Int64")
@@ -341,7 +345,7 @@ def load_snapshot(path: str | Path) -> pd.DataFrame:
     return df
 
 
-# ------------------------------------------------------- notas de blockers
+# ------------------------------------------------------- blocker notes
 NOTAS_COLS = ["key", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "actualizado"]
 
 

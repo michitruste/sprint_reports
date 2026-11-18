@@ -1,4 +1,4 @@
-"""Genera snapshots de ejemplo para probar la app sin conectarse a Jira."""
+"""Generates sample snapshots to try the app without connecting to Jira."""
 from __future__ import annotations
 
 import random
@@ -8,16 +8,16 @@ import pandas as pd
 
 from .snapshots import COLUMNAS, save_snapshot
 
-NOMBRES = ["Ana López", "Carlos Ruiz", "María Pérez", "Jorge Díaz", "Lucía Gómez", "Sin asignar"]
-TAREAS = ["Pipeline de regresión", "Refactor del runner", "Reporte de cobertura", "Fix flaky tests",
-          "Soporte API v2", "Migrar a Playwright", "Mocks de pagos", "Paralelizar suite",
-          "Dashboard de resultados", "Data seeding", "Retry policy", "Logs estructurados"]
-RAZONES = ["Esperando ambiente QA", "Dependencia de otro equipo", "Falta acceso a BD",
-           "Bug en librería externa", "Pendiente definición de negocio"]
-EQUIPOS = ["DevOps", "Backend Core", "Seguridad", "Producto"]
-COMENTARIOS = ["Sigo esperando respuesta del equipo dueño.", "Se escaló con el líder técnico.",
-               "Ambiente caído desde ayer, ticket abierto con infraestructura.",
-               "Ya hay workaround, falta validarlo."]
+NOMBRES = ["Alex Kim", "Sam Rivera", "Jordan Lee", "Taylor Brooks", "Morgan Diaz", "Unassigned"]
+TAREAS = ["Regression pipeline", "Runner refactor", "Coverage report", "Fix flaky tests",
+          "API v2 support", "Migrate to Playwright", "Payment mocks", "Parallelize suite",
+          "Results dashboard", "Data seeding", "Retry policy", "Structured logs"]
+RAZONES = ["Waiting for QA environment", "Dependency on another team", "No database access",
+           "Bug in external library", "Pending business decision"]
+EQUIPOS = ["DevOps", "Backend Core", "Security", "Product"]
+COMENTARIOS = ["Still waiting for an answer from the owning team.", "Escalated to the tech lead.",
+               "Environment down since yesterday, ticket open with infrastructure.",
+               "Workaround available, still needs validation."]
 
 STATUS_POR_CAT = {"To Do": "To Do", "In Progress": "In Progress", "Verifying": "Verifying",
                   "Ready for Acceptance": "Ready for Acceptance", "Done": "Done", "Blocked": "Blocked"}
@@ -50,7 +50,7 @@ def generate(cfg: dict, n_sprints: int = 4, seed: int = 7) -> list[str]:
     rnd = random.Random(seed)
     comps = list(cfg.get("componentes", {}).get("valores", ["Automation", "Framework"])) or ["Automation"]
     hoy = datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
-    # último martes
+    # last Tuesday
     hoy -= timedelta(days=(hoy.weekday() - 1) % 7)
     paths, contador, arrastre = [], 100, []
     for i in range(n_sprints):
@@ -58,7 +58,7 @@ def generate(cfg: dict, n_sprints: int = 4, seed: int = 7) -> list[str]:
         t_ini = hoy - timedelta(weeks=n_sprints - i)
         t_fin = t_ini + timedelta(days=7, hours=8, minutes=30)
         inicio, cierre = [], []
-        # tickets arrastrados del sprint anterior + nuevos
+        # tickets carried from the previous sprint + new ones
         items = [(k, c, s + [nombre]) for k, c, s in arrastre]
         for _ in range(rnd.randint(14, 20)):
             contador += 1
@@ -69,12 +69,12 @@ def generate(cfg: dict, n_sprints: int = 4, seed: int = 7) -> list[str]:
             r = rnd.random()
             fin_cat = ("Done" if r < .62 else "Ready for Acceptance" if r < .72 else "Verifying" if r < .80
                        else "In Progress" if r < .88 else "Blocked" if r < .95 else "To Do")
-            if rnd.random() < .04:  # removido del sprint
+            if rnd.random() < .04:  # removed from the sprint
                 continue
             cierre.append(_row(key, fin_cat, comp, sp, rnd, t_fin))
             if fin_cat != "Done":
                 nuevo_arrastre.append((key, comp, sp))
-        for _ in range(rnd.randint(1, 4)):  # scope agregado
+        for _ in range(rnd.randint(1, 4)):  # added scope
             contador += 1
             cierre.append(_row(f"QA-{contador}", rnd.choice(["Done", "In Progress", "To Do"]),
                                rnd.choice(comps), [nombre], rnd, t_fin))

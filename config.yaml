@@ -1,6 +1,12 @@
+# =====================================================================
+#  SPRINT REPORT SETTINGS
+#  Everything here can also be edited from the app (⚙️ Settings page).
+#  Credentials do NOT go here: they go in the .env file (see .env.example).
+#  Keys are kept in Spanish for compatibility with existing installations.
+# =====================================================================
 app:
   titulo: Sprint Report
-  equipo: Mi Equipo
+  equipo: My Team
   carpeta_datos: data
 jira:
   tipo: cloud
@@ -72,7 +78,7 @@ componentes:
   valores:
   - Automation
   - Framework
-  sin_componente: Otro
+  sin_componente: Other
 metricas:
   categorias_entregado:
   - Done
@@ -99,7 +105,7 @@ formulas:
   expresion: engineering_done / committed
   formato: pct
 - clave: scope_change
-  nombre: Cambio de alcance
+  nombre: Scope change
   expresion: (added - removed) / committed
   formato: pct
 - clave: carry_over_rate
@@ -107,13 +113,13 @@ formulas:
   expresion: carry_over_committed / committed
   formato: pct
 - clave: total_completion
-  nombre: Completado total (incl. agregado)
+  nombre: Total completion (incl. added)
   expresion: (delivered + added_delivered) / total_end
   formato: pct
 sprints:
-  # Regex que saca el nombre "limpio" del sprint del campo Sprint de Jira
-  # (ej. "QA - PI34.1 Automation" -> "PI34.1"). Si no coincide se usa el nombre completo.
+  # Regex that extracts the "clean" sprint name from the Jira Sprint field
+  # (e.g. "QA - PI34.1 Automation" -> "PI34.1"). If it does not match, the full name is used.
   patron: 'PI\s*\d+\.\d+'
 horario:
-  inicio: Martes 09:00
-  cierre: Martes 17:30
+  inicio: Tuesday 09:00
+  cierre: Tuesday 17:30

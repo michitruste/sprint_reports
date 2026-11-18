@@ -1,4 +1,4 @@
-"""Exportes: CSV para Power BI, Excel del reporte y reporte HTML autocontenido."""
+"""Exports: CSVs for Power BI, Excel report and self-contained HTML report."""
 from __future__ import annotations
 
 import html
@@ -8,21 +8,33 @@ from datetime import datetime
 import pandas as pd
 
 from .config import data_dir, normaliza_sprint
-from .metrics import (SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO, SEGMENTOS, build_report,
-                      format_value, history)
-from .snapshots import list_snapshots, load_notes, load_snapshot
+from .metrics import (GRP_COMMITTED, GRP_ADDED, SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO,
+                      SEGMENTOS, build_report, detail_table, format_value, history)
+from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot
+
+# Raw snapshot columns (internal names) -> English names for Power BI
+SNAPSHOT_COLUMNS = {
+    "snapshot_tipo": "snapshot_type", "categoria": "category", "componentes": "components",
+    "componente": "component", "sprint_actual": "current_sprint", "bloqueado": "blocked",
+    "bloqueado_desde": "blocked_since", "dias_bloqueado": "days_blocked", "ultimo_comentario": "last_comment",
+    "fecha_ultimo_comentario": "last_comment_date", "razon_bloqueo": "block_reason",
+    "equipo_responsable": "owning_team", "proxima_accion": "next_action",
+}
+# Power BI files that had Spanish names in earlier versions (removed so they don't go stale)
+LEGACY_FILES = ["resumen_sprints.csv", "detalle_tickets.csv"]
 
 
 # --------------------------------------------------------------- Power BI
 def export_powerbi(cfg: dict) -> list[str]:
-    """Regenera la carpeta data/powerbi con tablas planas listas para Power BI.
+    """Regenerates the data/powerbi folder with flat tables ready for Power BI.
 
-    Archivos:
-      snapshots.csv          todos los snapshots apilados (un renglón por ticket por snapshot)
-      resumen_sprints.csv    una fila por sprint con todas las métricas y fórmulas
-      detalle_tickets.csv    comparación inicio vs cierre por ticket y su resultado
-      blockers.csv           bloqueados al cierre de cada sprint
-      carry_over.csv         carry over de cada sprint
+    Files:
+      snapshots.csv          all snapshots stacked (one row per ticket per snapshot)
+      sprint_summary.csv     one row per sprint with every metric and formula
+      ticket_detail.csv      start vs close comparison per ticket and its outcome
+      blockers.csv           blocked tickets at the close of each sprint
+      carry_over.csv         carry over of each sprint
+      carried_in.csv         committed tickets that came from previous sprints
     """
     out = data_dir(cfg) / "powerbi"
     out.mkdir(parents=True, exist_ok=True)
@@ -31,11 +43,15 @@ def export_powerbi(cfg: dict) -> list[str]:
         return []
     notes = load_notes(cfg)
 
+    for viejo in LEGACY_FILES:
+        (out / viejo).unlink(missing_ok=True)
+
     todos = pd.concat([load_snapshot(p) for p in lst["archivo"]], ignore_index=True)
     todos["sprint"] = todos["sprint"].map(lambda x: normaliza_sprint(x, cfg))
-    todos.to_csv(out / "snapshots.csv", index=False, encoding="utf-8-sig")
+    todos["snapshot_tipo"] = todos["snapshot_tipo"].map(lambda x: TIPO_LABEL.get(x, x))
+    todos.rename(columns=SNAPSHOT_COLUMNS).to_csv(out / "snapshots.csv", index=False, encoding="utf-8-sig")
 
-    detalles, blockers, carry = [], [], []
+    detalles, blockers, carry, carry_in = [], [], [], []
     for sprint, g in lst.groupby("sprint"):
         ini = g[g["tipo"] == "inicio"].sort_values("fecha")
         fin = g[g["tipo"].isin(["cierre", "intermedio"])].sort_values(["tipo", "fecha"])
@@ -45,19 +61,18 @@ def export_powerbi(cfg: dict) -> list[str]:
         end_path = cierre["archivo"].iloc[-1] if len(cierre) else (fin["archivo"].iloc[-1] if len(fin) else None)
         rep = build_report(load_snapshot(ini["archivo"].iloc[0]),
                            load_snapshot(end_path) if end_path else None, cfg, notes)
-        det = rep["detalle"][["key", "summary", "issue_type", "componente", "assignee", "categoria_ini",
-                              "categoria_fin", "resultado", "en_inicio", "en_cierre",
-                              "bloqueado_fin", "num_sprints"]].copy()
+        det = detail_table(rep["detalle"])
         det.insert(0, "sprint", sprint)
         detalles.append(det)
-        for df, acc in ((rep["blockers"], blockers), (rep["carry_over"], carry)):
+        for df, acc in ((rep["blockers"], blockers), (rep["carry_over"], carry), (rep["carry_in"], carry_in)):
             df = df.copy()
             df.insert(0, "sprint", sprint)
             acc.append(df)
 
     hist = history(cfg, lst, load_snapshot)
-    hist.to_csv(out / "resumen_sprints.csv", index=False, encoding="utf-8-sig")
-    for name, parts in (("detalle_tickets", detalles), ("blockers", blockers), ("carry_over", carry)):
+    hist.to_csv(out / "sprint_summary.csv", index=False, encoding="utf-8-sig")
+    for name, parts in (("ticket_detail", detalles), ("blockers", blockers), ("carry_over", carry),
+                        ("carried_in", carry_in)):
         (pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()) \
             .to_csv(out / f"{name}.csv", index=False, encoding="utf-8-sig")
     return [str(p) for p in sorted(out.glob("*.csv"))]
@@ -67,28 +82,28 @@ def export_powerbi(cfg: dict) -> list[str]:
 def to_excel(rep: dict) -> bytes:
     buf = io.BytesIO()
     s = rep["summary"]
-    r = (lambda v: "— (se calcula al cierre)") if s.get("sin_cierre") else (lambda v: v)
+    r = (lambda v: "— (calculated at close)") if s.get("sin_cierre") else (lambda v: v)
     resumen = pd.DataFrame(
-        [("Sprint", s["sprint"]), ("Snapshot inicio", s["inicio_ts"]), ("Snapshot cierre", s["cierre_ts"]),
+        [("Sprint", s["sprint"]), ("Start snapshot", s["inicio_ts"]),
+         ("Close snapshot", "—" if s.get("sin_cierre") else s["cierre_ts"]),
          ("Total committed (tickets)", s["committed"]),
+         ("Carried-in carry over (tickets)", s["carry_in"]),
          ("Delivered (tickets)", r(s["delivered"])),
          ("Engineering done (tickets)", r(s["engineering_done"])),
          ("Carry over (tickets)", r(s["carry_over"])),
          ("Added scope (tickets)", r(s["added"])),
          ("Removed (tickets)", r(s["removed"])), ("Blocked (tickets)", s["blocked"])]
         + [(f["nombre"], f["texto"]) for f in rep["formulas"]],
-        columns=["Métrica", "Valor"])
+        columns=["Metric", "Value"])
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
         resumen.to_excel(xw, sheet_name="1 Sprint Summary", index=False)
-        rep["estados"].to_excel(xw, sheet_name="2 Por estado", index=False)
-        rep["flujo"].to_excel(xw, sheet_name="2b Flujo inicio-cierre")
-        rep["componentes"].to_excel(xw, sheet_name="3 Por componente", index=False)
+        rep["estados"].to_excel(xw, sheet_name="2 By status", index=False)
+        rep["flujo"].to_excel(xw, sheet_name="2b Flow start-close")
+        rep["componentes"].to_excel(xw, sheet_name="3 By component", index=False)
         rep["blockers"].to_excel(xw, sheet_name="4 Blockers", index=False)
         rep["carry_over"].to_excel(xw, sheet_name="5 Carry over", index=False)
-        rep["carry_in"].to_excel(xw, sheet_name="5b Carry over traído", index=False)
-        rep["detalle"][["key", "summary", "issue_type", "componente", "assignee", "categoria_ini",
-                        "categoria_fin", "resultado"]] \
-            .to_excel(xw, sheet_name="Detalle", index=False)
+        rep["carry_in"].to_excel(xw, sheet_name="5b Carried-in", index=False)
+        detail_table(rep["detalle"]).to_excel(xw, sheet_name="Detail", index=False)
         for ws in xw.book.worksheets:
             for col in ws.columns:
                 width = max(len(str(c.value or "")) for c in col[:200])
@@ -103,7 +118,7 @@ SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#62
 
 def _table(df: pd.DataFrame, pct_cols=(), num_cols=()) -> str:
     if df is None or df.empty:
-        return "<p class='muted'>Sin datos.</p>"
+        return "<p class='muted'>No data.</p>"
     head = "".join(f"<th>{html.escape(str(c))}</th>" for c in df.columns)
     body = []
     for _, r in df.iterrows():
@@ -123,7 +138,7 @@ def _table(df: pd.DataFrame, pct_cols=(), num_cols=()) -> str:
 
 
 def _bars(rows: list[tuple[str, list[float]]], series: list[str], unit="tickets") -> str:
-    """Barras horizontales agrupadas en HTML/CSS (sin librerías)."""
+    """Grouped horizontal bars in HTML/CSS (no libraries)."""
     mx = max([v for _, vals in rows for v in vals] + [1])
     legend = "".join(f"<span><i style='background:{SERIES[i]}'></i>{html.escape(s)}</span>"
                      for i, s in enumerate(series)) if len(series) > 1 else ""
@@ -138,10 +153,10 @@ def _bars(rows: list[tuple[str, list[float]]], series: list[str], unit="tickets"
 
 
 def _stack(comp: pd.DataFrame, corchetes: bool = True) -> str:
-    """Barras apiladas (HTML/CSS) de lo comprometido y lo agregado, en una misma escala."""
-    grupos = [g for g in ("Comprometido", "Agregado") if comp.loc[comp["grupo"] == g, "tickets"].sum() > 0]
+    """Stacked bars (HTML/CSS) of committed and added scope, on one shared scale."""
+    grupos = [g for g in (GRP_COMMITTED, GRP_ADDED) if comp.loc[comp["grupo"] == g, "tickets"].sum() > 0]
     if not grupos:
-        return "<p class='muted'>Sin tickets.</p>"
+        return "<p class='muted'>No tickets.</p>"
     tot = {g: int(comp.loc[comp["grupo"] == g, "tickets"].sum()) for g in grupos}
     escala = max(tot.values())
     usados = [sg for sg in SEGMENTOS if comp.loc[comp["segmento"] == sg, "tickets"].sum() > 0]
@@ -149,19 +164,19 @@ def _stack(comp: pd.DataFrame, corchetes: bool = True) -> str:
     filas = []
     for g in grupos:
         c = comp[comp["grupo"] == g].set_index("segmento")["tickets"]
-        # ancho exactamente proporcional; el número sólo se imprime si cabe (si no, queda en el tooltip)
+        # width exactly proportional; the number is printed only if it fits (otherwise it is in the tooltip)
         bloques = "".join(
             f"<div class='seg' style='width:{c[sg] / tot[g] * 100:.2f}%;background:{SEG_COLORES[sg][0]};"
             f"color:{SEG_COLORES[sg][1]}' title='{html.escape(g)} · {html.escape(sg)}: {int(c[sg])} tickets "
             f"({c[sg] / tot[g]:.0%})'>{int(c[sg]) if c[sg] / escala >= 0.04 else ''}</div>"
             for sg in usados if c[sg] > 0)
         extra = ""
-        if corchetes and g == "Comprometido":
+        if corchetes and g == GRP_COMMITTED:
             n = tot[g]
             ent, eng = int(c[SEG_ENTREGADO]), int(c[SEG_ENTREGADO] + c[SEG_INGENIERIA])
             carry = n - int(c[SEG_REMOVIDO]) - ent
-            extra = (f"<div class='muted brk'>Engineering done: <b>{eng}</b> ({eng / n:.0%}) = Entregado + En verificación/aceptación"
-                     f" · Carry over del compromiso: <b>{carry}</b> ({carry / n:.0%})</div>")
+            extra = (f"<div class='muted brk'>Engineering done: <b>{eng}</b> ({eng / n:.0%}) = Delivered + In verification/acceptance"
+                     f" · Committed carry over: <b>{carry}</b> ({carry / n:.0%})</div>")
         filas.append(f"<div class='srow'><div class='lbl'>{html.escape(g)} · {tot[g]}</div><div>"
                      f"<div class='stack' style='width:{tot[g] / escala * 100:.1f}%'>{bloques}</div>{extra}</div></div>")
     return f"<div class='legend'>{legend}</div>" + "".join(filas)
@@ -182,25 +197,25 @@ def to_html(rep: dict, cfg: dict) -> str:
         return "ok" if v >= objetivo else "bad"
 
     sin = s.get("sin_cierre", False)
-    AL_CIERRE = "se calcula al cierre"
+    AL_CIERRE = "calculated at close"
 
-    def res(label, value, sub="", estado=""):  # KPI que depende del cierre
+    def res(label, value, sub="", estado=""):  # KPI that depends on the close snapshot
         return kpi(label, "—", AL_CIERRE) if sin else kpi(label, value, sub, estado)
 
     kpis = "".join([
         kpi("Total committed", f"{s['committed']} {u}"),
-        kpi("Carry over traído", f"{s['carry_in']} {u}",
-            f"{s['carry_in'] / s['committed']:.0%} del compromiso" if s["committed"] else ""),
+        kpi("Carried-in carry over", f"{s['carry_in']} {u}",
+            f"{s['carry_in'] / s['committed']:.0%} of commitment" if s["committed"] else ""),
         res("Delivered", f"{s['delivered']} {u}"),
         res("Say/Do ratio", format_value(s["say_do_ratio"], "pct"),
-            f"meta {m.get('meta_say_do', 0.8) * 100:.0f}%", meta(s["say_do_ratio"], m.get("meta_say_do", .8))),
+            f"target {m.get('meta_say_do', 0.8) * 100:.0f}%", meta(s["say_do_ratio"], m.get("meta_say_do", .8))),
         res("Engineering delivery", format_value(s["engineering_delivery_ratio"], "pct"),
-            f"meta {m.get('meta_ingenieria', 0.9) * 100:.0f}%",
+            f"target {m.get('meta_ingenieria', 0.9) * 100:.0f}%",
             meta(s["engineering_delivery_ratio"], m.get("meta_ingenieria", .9))),
-        res("Carry over", f"{s['carry_over']} {u}", f"del compromiso: {s['carry_over_committed']}"),
-        res("Added scope", f"{s['added']} {u}", f"removidos: {s['removed']}"),
-        kpi("Blocked al inicio", f"{s['blocked_start']} {u}") if sin else
-        kpi("Blocked", f"{s['blocked']} {u}", f"al inicio: {s['blocked_start']}"),
+        res("Carry over", f"{s['carry_over']} {u}", f"from commitment: {s['carry_over_committed']}"),
+        res("Added scope", f"{s['added']} {u}", f"removed: {s['removed']}"),
+        kpi("Blocked at start", f"{s['blocked_start']} {u}") if sin else
+        kpi("Blocked", f"{s['blocked']} {u}", f"at start: {s['blocked_start']}"),
     ])
     extra = "".join(f"<tr><td>{html.escape(f['nombre'])}</td><td class='n'>{html.escape(f['texto'])}</td></tr>"
                     for f in rep["formulas"])
@@ -208,26 +223,28 @@ def to_html(rep: dict, cfg: dict) -> str:
     est = rep["estados"]
     comp = rep["componentes"]
     if sin:
-        est = est[["categoria", "tickets_inicio"]]
-        est_bars = _bars([(r["categoria"], [r["tickets_inicio"]]) for _, r in est.iterrows()], ["Inicio"])
-        comp_bars = _bars([(r["componente"], [r["committed_tickets"], r["blocked_tickets"]])
-                           for _, r in comp.iterrows()], ["Committed", "Bloqueados"]) if len(comp) else ""
+        est = est[["category", "tickets_start"]]
+        est_bars = _bars([(r["category"], [r["tickets_start"]]) for _, r in est.iterrows()], ["Start"])
+        comp_bars = _bars([(r["component"], [r["committed_tickets"], r["blocked_tickets"]])
+                           for _, r in comp.iterrows()], ["Committed", "Blocked"]) if len(comp) else ""
     else:
-        est_bars = _bars([(r["categoria"], [r["tickets_inicio"], r["tickets_cierre"]]) for _, r in est.iterrows()],
-                         ["Inicio", "Cierre"])
-        comp_bars = _bars([(r["componente"], [r["committed_tickets"], r["delivered_tickets"], r["carry_over_tickets"]])
+        est_bars = _bars([(r["category"], [r["tickets_start"], r["tickets_end"]]) for _, r in est.iterrows()],
+                         ["Start", "Close"])
+        comp_bars = _bars([(r["component"], [r["committed_tickets"], r["delivered_tickets"], r["carry_over_tickets"]])
                            for _, r in comp.iterrows()], ["Committed", "Delivered", "Carry over"]) if len(comp) else ""
-    titulo_comp = ("Estado al inicio (el resultado se verá con el snapshot de cierre)" if sin else
-                   "Compromiso vs resultado (cómo " + ("va cada ticket a la fecha)" if s["cierre_tipo"] == "intermedio"
-                                                      else "terminó cada ticket al cierre)"))
-    co_titulo = ("5 · Carry over analysis (se calcula al cierre)" if sin else
+    titulo_comp = ("Status at start (the outcome will show with the close snapshot)" if sin else
+                   "Commitment vs outcome (how " + ("each ticket is doing to date)" if s["cierre_tipo"] == "intermedio"
+                                                   else "each ticket ended at close)"))
+    co_titulo = ("5 · Carry over analysis (calculated at close)" if sin else
                  f"5 · Carry over analysis ({len(rep['carry_over'])} tickets)")
     co = rep["carry_over"]
-    co_bars = _bars([(k, [v]) for k, v in co.groupby("Motivo")["Ticket"].count().sort_values(ascending=False).items()],
+    co_bars = _bars([(k, [v]) for k, v in co.groupby("Reason")["Ticket"].count().sort_values(ascending=False).items()],
                     ["Tickets"]) if len(co) else ""
+    cierre_txt = ("No close yet" if sin else
+                  f"Close: {html.escape(s['cierre_ts'])} ({html.escape(TIPO_LABEL.get(s['cierre_tipo'], s['cierre_tipo']))})")
 
     titulo = f"{cfg.get('app', {}).get('titulo', 'Sprint Report')} — {s['sprint']}"
-    return f"""<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(titulo)}</title>
 <style>
 :root{{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--line:#e4e3df;--ok:#008300;--bad:#c62f2e;--card:#fff}}
@@ -263,31 +280,31 @@ font-size:12px;font-weight:600;white-space:nowrap}}
 @media print{{.scroll{{max-height:none;overflow:visible}}h2{{break-before:page}}}}
 </style></head><body><div class="wrap">
 <h1>{html.escape(titulo)}</h1>
-<div class="muted">Inicio: {html.escape(s['inicio_ts'])} · {'Sin cierre todavía' if sin else f"Cierre: {html.escape(s['cierre_ts'])} ({html.escape(s['cierre_tipo'])})"} ·
-Generado {datetime.now():%Y-%m-%d %H:%M} · Unidad: tickets</div>
+<div class="muted">Start: {html.escape(s['inicio_ts'])} · {cierre_txt} ·
+Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
 
 <h2>1 · Sprint Summary</h2>
 <div class="kpis">{kpis}</div>
 <h3 class="muted" style="font-size:14px;margin-top:18px">{html.escape(titulo_comp)}</h3>
 {_stack(rep['composicion'], corchetes=not sin)}
-<table style="max-width:520px"><thead><tr><th>Fórmula</th><th>Valor</th></tr></thead><tbody>{extra}</tbody></table>
+<table style="max-width:520px"><thead><tr><th>Formula</th><th>Value</th></tr></thead><tbody>{extra}</tbody></table>
 
-<h2>2 · Breakdown por estado</h2>
-<div class="grid2"><div>{est_bars}</div><div>{_table(est, pct_cols=['pct_tickets_cierre'])}</div></div>
-<h3 class="muted" style="font-size:14px;margin-top:18px">Flujo de lo comprometido (fila = estado al inicio, columna = estado al cierre)</h3>
+<h2>2 · Breakdown by status</h2>
+<div class="grid2"><div>{est_bars}</div><div>{_table(est, pct_cols=['pct_tickets_end'])}</div></div>
+<h3 class="muted" style="font-size:14px;margin-top:18px">Flow of committed tickets (row = status at start, column = status at close)</h3>
 {_table(rep['flujo'].reset_index())}
 
-<h2>3 · Breakdown por componente</h2>
+<h2>3 · Breakdown by component</h2>
 {comp_bars}
 <div class="scroll" style="margin-top:12px">{_table(comp, pct_cols=['say_do', 'engineering_ratio'])}</div>
 
-<h2>4 · Dashboard de Blockers ({len(rep['blockers'])})</h2>
+<h2>4 · Blockers dashboard ({len(rep['blockers'])})</h2>
 <div class="scroll">{_table(rep['blockers'])}</div>
 
 <h2>{html.escape(co_titulo)}</h2>
-<div class="grid2"><div><h3 class="muted" style="font-size:14px">Por motivo</h3>{co_bars}</div>
-<div><h3 class="muted" style="font-size:14px">Por componente</h3>{_bars([(k, [v]) for k, v in co.groupby('Component')['Ticket'].count().items()], ['Tickets']) if len(co) else ''}</div></div>
+<div class="grid2"><div><h3 class="muted" style="font-size:14px">By reason</h3>{co_bars}</div>
+<div><h3 class="muted" style="font-size:14px">By component</h3>{_bars([(k, [v]) for k, v in co.groupby('Component')['Ticket'].count().items()], ['Tickets']) if len(co) else ''}</div></div>
 <div class="scroll" style="margin-top:12px">{_table(co)}</div>
-<h3 class="muted" style="font-size:14px;margin-top:18px">Carry over traído de sprints anteriores ({len(rep['carry_in'])} tickets)</h3>
+<h3 class="muted" style="font-size:14px;margin-top:18px">Carry over brought in from previous sprints ({len(rep['carry_in'])} tickets)</h3>
 <div class="scroll">{_table(rep['carry_in'])}</div>
 </div></body></html>"""

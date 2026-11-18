@@ -1,7 +1,7 @@
-"""Sprint Report — app web (Streamlit).
+"""Sprint Report — web app (Streamlit).
 
-Ejecutar:   streamlit run app.py --server.address 0.0.0.0 --server.port 8501
-Luego desde cualquier compu de la red:  http://<IP-de-esta-compu>:8501
+Run:   streamlit run app.py --server.address 0.0.0.0 --server.port 8501
+Then from any computer on the network:  http://<this-computer-IP>:8501
 """
 from __future__ import annotations
 
@@ -17,10 +17,10 @@ from core import demo
 from core.config import (build_jql, load_config, load_env, normaliza_sprint, parse_filter_id, save_config,
                          save_env, data_dir, BASE_DIR, PATRON_SPRINT_DEFAULT)
 from core.export import export_powerbi, to_excel, to_html
-from core.metrics import (SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO, SEGMENTOS, VARIABLES,
-                          build_report, eval_all, format_value, history)
+from core.metrics import (GRP_ADDED, GRP_COMMITTED, SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO,
+                          SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
 from core.snapshots import (extract, client_from_env, list_snapshots, load_notes, load_snapshot,
-                            normalize, save_notes, sprints_en_filtro, NOTAS_COLS)
+                            normalize, save_notes, sprints_en_filtro, NOTAS_COLS, TIPO_LABEL)
 
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 
@@ -33,21 +33,26 @@ div[data-testid="stMetric"]{border:1px solid rgba(128,128,128,.25);border-radius
 div[data-testid="stMetricValue"]{font-size:1.7rem}
 </style>""", unsafe_allow_html=True)
 
-# ------------------------------------------------------------ contraseña
+# ------------------------------------------------------------ password
 if env.get("APP_PASSWORD") and not st.session_state.get("auth_ok"):
     st.title("📊 Sprint Report")
-    pw = st.text_input("Contraseña", type="password")
-    if st.button("Entrar", type="primary"):
+    pw = st.text_input("Password", type="password")
+    if st.button("Sign in", type="primary"):
         if pw == env["APP_PASSWORD"]:
             st.session_state["auth_ok"] = True
             st.rerun()
-        st.error("Contraseña incorrecta")
+        st.error("Wrong password")
     st.stop()
 
 
-# ------------------------------------------------------------- utilidades
+# ------------------------------------------------------------- utilities
+def tipo_txt(tipo: str) -> str:
+    """Snapshot type for display (internal values stay inicio / cierre / intermedio)."""
+    return TIPO_LABEL.get(str(tipo), str(tipo))
+
+
 def bar_chart(categories, series: dict, horizontal=False, height=340, unit=""):
-    """Barras agrupadas con colores fijos por serie (la serie conserva su color siempre)."""
+    """Grouped bars with a fixed color per series (a series always keeps its color)."""
     fig = go.Figure()
     for i, (name, values) in enumerate(series.items()):
         kw = dict(y=categories, x=values, orientation="h") if horizontal else dict(x=categories, y=values)
@@ -60,29 +65,33 @@ def bar_chart(categories, series: dict, horizontal=False, height=340, unit=""):
                       legend=dict(orientation="h", y=1.12, x=0),
                       plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)")
     grid = dict(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False)
-    # type=category: nombres como "31.3" no se deben leer como números
+    # type=category: names such as "31.3" must not be read as numbers
     fig.update_xaxes(**(grid if horizontal else {"showgrid": False, "type": "category"}))
     fig.update_yaxes(**({"showgrid": False, "autorange": "reversed", "type": "category"} if horizontal else grid))
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
 
-def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True):
-    """Barra apilada: lo comprometido (y lo agregado) partido según cómo terminó cada ticket.
+def _surface() -> str:
+    try:
+        return "#0e1117" if st.context.theme.type == "dark" else "#ffffff"
+    except Exception:
+        return "#ffffff"
 
-    Así se ve que Delivered y Engineering done son *partes* de Committed, no barras aparte.
-    Corchetes: arriba Engineering done (Entregado + En verificación/aceptación),
-    abajo Carry over (todo lo que sigue en el sprint sin Done).
+
+def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True):
+    """Stacked bar: committed (and added) scope split by how each ticket ended.
+
+    Shows that Delivered and Engineering done are *parts* of Committed, not separate bars.
+    Brackets: above, Engineering done (Delivered + In verification/acceptance);
+    below, Carry over (everything still in the sprint without Done).
     """
-    grupos = [g for g in ("Comprometido", "Agregado") if comp.loc[comp["grupo"] == g, "tickets"].sum() > 0]
+    grupos = [g for g in (GRP_COMMITTED, GRP_ADDED) if comp.loc[comp["grupo"] == g, "tickets"].sum() > 0]
     if not grupos:
-        st.info("Sin tickets.")
+        st.info("No tickets.")
         return
     tot = {g: int(comp.loc[comp["grupo"] == g, "tickets"].sum()) for g in grupos}
     ylab = {g: f"{g} · {tot[g]}" for g in grupos}
-    try:
-        superficie = "#0e1117" if st.context.theme.type == "dark" else "#ffffff"
-    except Exception:
-        superficie = "#ffffff"
+    superficie = _surface()
 
     fig = go.Figure()
     for sg in SEGMENTOS:
@@ -98,11 +107,11 @@ def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True):
             textfont=dict(color=tinta, size=13), customdata=[[f"{p:.0%}"] for p in share],
             hovertemplate=f"%{{y}}<br><b>{sg}</b>: %{{x}} tickets (%{{customdata[0]}})<extra></extra>")
 
-    # corchetes sobre la barra de lo comprometido (fila 0 del eje)
-    if corchetes and "Comprometido" in grupos:
-        c = comp[comp["grupo"] == "Comprometido"].set_index("segmento")["tickets"]
+    # brackets over the committed bar (row 0 of the axis)
+    if corchetes and GRP_COMMITTED in grupos:
+        c = comp[comp["grupo"] == GRP_COMMITTED].set_index("segmento")["tickets"]
         entregado, eng = int(c[SEG_ENTREGADO]), int(c[SEG_ENTREGADO] + c[SEG_INGENIERIA])
-        carry_fin = int(tot["Comprometido"] - c[SEG_REMOVIDO])
+        carry_fin = int(tot[GRP_COMMITTED] - c[SEG_REMOVIDO])
         tinta_eje = "rgba(128,128,128,.9)"
 
         def corchete(x0, x1, y, dy, texto):
@@ -112,9 +121,10 @@ def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True):
                           path=f"M {x0},{y + dy} L {x0},{y} L {x1},{y} L {x1},{y + dy}")
             fig.add_annotation(x=(x0 + x1) / 2, y=y, xref="x", yref="y", text=texto, showarrow=False,
                                yshift=11 if dy > 0 else -11, font=dict(size=12, color=tinta_eje))
-        n = tot["Comprometido"]
+        n = tot[GRP_COMMITTED]
         corchete(0, eng, -0.36, 0.08, f"Engineering done · {eng} ({eng / n:.0%})")
-        corchete(entregado, carry_fin, 0.36, -0.08, f"Carry over del compromiso · {carry_fin - entregado} ({(carry_fin - entregado) / n:.0%})")
+        corchete(entregado, carry_fin, 0.36, -0.08,
+                 f"Committed carry over · {carry_fin - entregado} ({(carry_fin - entregado) / n:.0%})")
 
     fig.update_layout(barmode="stack", bargap=0.5 if len(grupos) > 1 else 0.6,
                       height=200 + 90 * len(grupos), margin=dict(l=10, r=20, t=30, b=10),
@@ -134,7 +144,7 @@ def env_ok() -> bool:
     return bool(env.get("JIRA_URL") and env.get("JIRA_TOKEN"))
 
 
-def guardar(c: dict, msg="Configuración guardada ✔"):
+def guardar(c: dict, msg="Settings saved ✔"):
     save_config(c)
     st.success(msg)
 
@@ -142,43 +152,43 @@ def guardar(c: dict, msg="Configuración guardada ✔"):
 # ------------------------------------------------------------------ sidebar
 st.sidebar.title(f"📊 {cfg.get('app', {}).get('titulo', 'Sprint Report')}")
 st.sidebar.caption(cfg.get("app", {}).get("equipo", ""))
-seccion = st.sidebar.radio("Sección", ["📊 Reporte", "⬇️ Extracción", "⚙️ Configuración", "❓ Ayuda"],
+seccion = st.sidebar.radio("Section", ["📊 Report", "⬇️ Extraction", "⚙️ Settings", "❓ Help"],
                            label_visibility="collapsed")
 st.sidebar.divider()
-st.sidebar.caption(("🟢 Credenciales configuradas" if env_ok() else "🔴 Faltan credenciales")
+st.sidebar.caption(("🟢 Credentials configured" if env_ok() else "🔴 Missing credentials")
                    + f" · Jira {cfg.get('jira', {}).get('tipo', 'cloud')}")
 
 
 # ========================================================================
-#  📊 REPORTE
+#  📊 REPORT
 # ========================================================================
 def pagina_reporte():
     lst = list_snapshots(cfg)
     if lst.empty:
         st.title("Sprint Report")
-        st.info("Todavía no hay snapshots. Ve a **⬇️ Extracción** para sacar el primero de Jira, "
-                "o genera datos de ejemplo para ver cómo luce el reporte.")
-        if st.button("Generar datos demo"):
+        st.info("No snapshots yet. Go to **⬇️ Extraction** to pull the first one from Jira, "
+                "or generate sample data to see what the report looks like.")
+        if st.button("Generate demo data"):
             demo.generate(cfg)
             st.rerun()
         return
 
-    # ---- selección de sprint y snapshots
+    # ---- sprint and snapshot selection
     sprints = list(lst.sort_values("fecha", ascending=False)["sprint"].drop_duplicates())
     sprint = st.sidebar.selectbox("Sprint", sprints)
     g = lst[lst["sprint"] == sprint]
     ini_opts = g[g["tipo"] == "inicio"].sort_values("fecha")
     if ini_opts.empty:
-        st.warning("Este sprint no tiene snapshot de **inicio**; se usará el más antiguo disponible como compromiso.")
+        st.warning("This sprint has no **start** snapshot; the oldest available one is used as the commitment.")
         ini_opts = g.sort_values("fecha")
     fin_opts = g[g["tipo"].isin(["cierre", "intermedio"])].sort_values(["fecha"], ascending=False)
     fin_opts = pd.concat([fin_opts[fin_opts["tipo"] == "cierre"], fin_opts[fin_opts["tipo"] != "cierre"]])
-    label = lambda r: f"{r['tipo']} · {r['fecha']} ({r['tickets']} tickets)"
+    label = lambda r: f"{tipo_txt(r['tipo'])} · {r['fecha']} ({r['tickets']} tickets)"
     ini_lbl = {label(r): r["archivo"] for _, r in ini_opts.iterrows()}
     fin_lbl = {label(r): r["archivo"] for _, r in fin_opts.iterrows()}
-    fin_lbl["— sin cierre (sólo inicio) —"] = None
-    sel_ini = st.sidebar.selectbox("Snapshot de inicio", list(ini_lbl))
-    sel_fin = st.sidebar.selectbox("Snapshot de cierre", list(fin_lbl))
+    fin_lbl["— no close (start only) —"] = None
+    sel_ini = st.sidebar.selectbox("Start snapshot", list(ini_lbl))
+    sel_fin = st.sidebar.selectbox("Close snapshot", list(fin_lbl))
 
     start = load_snapshot(ini_lbl[sel_ini])
     end = load_snapshot(fin_lbl[sel_fin]) if fin_lbl[sel_fin] else None
@@ -188,35 +198,35 @@ def pagina_reporte():
     m = cfg.get("metricas", {})
     sin_cierre = s["sin_cierre"]
     intermedio = not sin_cierre and s["cierre_tipo"] == "intermedio"
-    AL_CIERRE = "se calcula al cierre"
+    AL_CIERRE = "calculated at close"
 
-    # ---- encabezado + descargas
+    # ---- header + downloads
     c1, c2 = st.columns([3, 2])
     c1.title(f"{s['sprint']}")
     if sin_cierre:
-        c1.caption(f"Inicio: {s['inicio_ts']} · Unidad: tickets")
-        c1.info("Sólo hay snapshot de **inicio**: se muestra el compromiso. Delivered, carry over y Say/Do "
-                "se calculan con el snapshot de **cierre** (o uno **intermedio** para ver el avance).", icon="⏳")
+        c1.caption(f"Start: {s['inicio_ts']} · Unit: tickets")
+        c1.info("Only a **start** snapshot exists: the commitment is shown. Delivered, carry over and Say/Do "
+                "are calculated with the **close** snapshot (or a **mid-sprint** one to see progress).", icon="⏳")
     else:
-        c1.caption(f"Inicio: {s['inicio_ts']} · Cierre: {s['cierre_ts']} ({s['cierre_tipo']}) · Unidad: tickets")
+        c1.caption(f"Start: {s['inicio_ts']} · Close: {s['cierre_ts']} ({tipo_txt(s['cierre_tipo'])}) · Unit: tickets")
     if intermedio:
-        c1.warning("Reporte **a la fecha** (snapshot intermedio): los resultados son parciales.", icon="⏳")
+        c1.warning("Report **to date** (mid-sprint snapshot): results are partial.", icon="⏳")
     with c2:
         d1, d2, d3 = st.columns(3)
         nombre = f"sprint_report_{s['sprint']}".replace(" ", "_")
         d1.download_button("⬇️ HTML", to_html(rep, cfg), f"{nombre}.html", "text/html",
-                           help="Reporte de una página para enviar por correo o imprimir a PDF")
+                           help="One-page report to email or print to PDF")
         d2.download_button("⬇️ Excel", to_excel(rep), f"{nombre}.xlsx",
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        d3.download_button("⬇️ CSV", rep["detalle"].to_csv(index=False).encode("utf-8-sig"),
-                           f"{nombre}_detalle.csv", "text/csv")
+        d3.download_button("⬇️ CSV", detail_table(rep["detalle"]).to_csv(index=False).encode("utf-8-sig"),
+                           f"{nombre}_detail.csv", "text/csv")
 
-    tabs = st.tabs(["1 · Sprint Summary", "2 · Por estado", "3 · Por componente", "4 · Blockers",
-                    "5 · Carry over", "📈 Histórico", "🔎 Detalle"])
+    tabs = st.tabs(["1 · Sprint Summary", "2 · By status", "3 · By component", "4 · Blockers",
+                    "5 · Carry over", "📈 History", "🔎 Detail"])
 
     # ---------------------------------------------------------------- 1
     with tabs[0]:
-        def resultado(col, label, value, delta=None):  # tarjeta que depende del cierre
+        def resultado(col, label, value, delta=None):  # tile that depends on the close snapshot
             if sin_cierre:
                 col.metric(label, "—", AL_CIERRE, delta_color="off", delta_arrow="off")
             else:
@@ -224,44 +234,44 @@ def pagina_reporte():
         sd, er = s["say_do_ratio"], s["engineering_delivery_ratio"]
         k = st.columns(5)
         k[0].metric("Total committed", f"{s['committed']} tickets")
-        k[1].metric("Carry over traído", f"{s['carry_in']} tickets",
-                    f"{s['carry_in'] / s['committed']:.0%} del compromiso" if s["committed"] else None,
+        k[1].metric("Carried-in carry over", f"{s['carry_in']} tickets",
+                    f"{s['carry_in'] / s['committed']:.0%} of commitment" if s["committed"] else None,
                     delta_color="off", delta_arrow="off",
-                    help="Tickets del compromiso que ya estuvieron en sprints anteriores (campo Sprint de Jira). "
-                         "El detalle está en la pestaña 5 · Carry over.")
+                    help="Committed tickets that were already in previous sprints (Jira Sprint field). "
+                         "Details in tab 5 · Carry over.")
         resultado(k[2], "Delivered", f"{s['delivered']} tickets")
         resultado(k[3], "Say/Do ratio", pct(sd),
-                  None if sd is None else f"{(sd - m.get('meta_say_do', .8)) * 100:+.1f} pp vs meta")
+                  None if sd is None else f"{(sd - m.get('meta_say_do', .8)) * 100:+.1f} pp vs target")
         resultado(k[4], "Engineering delivery ratio", pct(er),
-                  None if er is None else f"{(er - m.get('meta_ingenieria', .9)) * 100:+.1f} pp vs meta")
+                  None if er is None else f"{(er - m.get('meta_ingenieria', .9)) * 100:+.1f} pp vs target")
         k = st.columns(5)
         resultado(k[0], "Carry over", f"{s['carry_over']} tickets")
         resultado(k[1], "Added scope", f"{s['added']} tickets")
-        resultado(k[2], "Removido del sprint", f"{s['removed']} tickets")
+        resultado(k[2], "Removed from sprint", f"{s['removed']} tickets")
         if sin_cierre:
-            k[3].metric("Blocked al inicio", f"{s['blocked_start']} tickets")
+            k[3].metric("Blocked at start", f"{s['blocked_start']} tickets")
         else:
-            k[3].metric("Blocked", f"{s['blocked']} tickets", f"{s['blocked_start']} al inicio", delta_color="off")
+            k[3].metric("Blocked", f"{s['blocked']} tickets", f"{s['blocked_start']} at start", delta_color="off")
 
         a, b = st.columns([3, 2])
         with a:
             if sin_cierre:
-                st.subheader("Estado al inicio")
-                st.caption("Cómo arranca lo comprometido. El resultado se verá con el snapshot de cierre.")
+                st.subheader("Status at start")
+                st.caption("How the commitment starts. The outcome will show with the close snapshot.")
             else:
-                st.subheader("Compromiso vs resultado")
-                st.caption("Cada barra es el total; los bloques muestran cómo "
-                           + ("va cada ticket a la fecha." if intermedio else "terminó cada ticket al cierre."))
+                st.subheader("Commitment vs outcome")
+                st.caption("Each bar is the total; the blocks show how "
+                           + ("each ticket is doing to date." if intermedio else "each ticket ended at close."))
             compromiso_chart(rep["composicion"], corchetes=not sin_cierre)
         with b:
-            st.subheader("Fórmulas")
-            ftab = pd.DataFrame([{"Métrica": f["nombre"], "Valor": f["texto"],
+            st.subheader("Formulas")
+            ftab = pd.DataFrame([{"Metric": f["nombre"], "Value": f["texto"],
                                   "Error": f["error"]} for f in rep["formulas"]])
             if not ftab["Error"].astype(bool).any():
                 ftab = ftab.drop(columns="Error")
             st.dataframe(ftab, hide_index=True, use_container_width=True)
-            st.caption(("Las fórmulas se calculan al cierre. " if sin_cierre else "")
-                       + "Edita o agrega fórmulas en ⚙️ Configuración → Métricas y fórmulas.")
+            st.caption(("Formulas are calculated at close. " if sin_cierre else "")
+                       + "Edit or add formulas in ⚙️ Settings → Metrics & formulas.")
         if not sin_cierre:
             res = rep["detalle"]["resultado"].value_counts()
             st.caption(" · ".join(f"**{k}**: {v}" for k, v in res.items()))
@@ -270,39 +280,39 @@ def pagina_reporte():
     with tabs[1]:
         est = rep["estados"]
         if sin_cierre:
-            bar_chart(list(est["categoria"]), {"Inicio": list(est["tickets_inicio"])}, unit=" tickets")
-            st.dataframe(est[["categoria", "tickets_inicio"]], hide_index=True, use_container_width=True)
-            st.caption("La comparación inicio vs cierre y el flujo entre estados aparecen con el snapshot de cierre.")
+            bar_chart(list(est["category"]), {"Start": list(est["tickets_start"])}, unit=" tickets")
+            st.dataframe(est[["category", "tickets_start"]], hide_index=True, use_container_width=True)
+            st.caption("The start vs close comparison and the flow between statuses appear with the close snapshot.")
         else:
-            bar_chart(list(est["categoria"]), {"Inicio": list(est["tickets_inicio"]),
-                                               "Cierre": list(est["tickets_cierre"])}, unit=" tickets")
-            vista = est.assign(pct_tickets_cierre=est["pct_tickets_cierre"] * 100) \
-                       .rename(columns={"pct_tickets_cierre": "% tickets al cierre"})
+            bar_chart(list(est["category"]), {"Start": list(est["tickets_start"]),
+                                              "Close": list(est["tickets_end"])}, unit=" tickets")
+            vista = est.assign(pct_tickets_end=est["pct_tickets_end"] * 100) \
+                       .rename(columns={"pct_tickets_end": "% tickets at close"})
             st.dataframe(vista, hide_index=True, use_container_width=True,
-                         column_config={"% tickets al cierre": st.column_config.NumberColumn(format="%.1f%%")})
-            st.subheader("Flujo de lo comprometido")
-            st.caption("Fila = categoría al inicio · columna = categoría al cierre · valor = tickets")
+                         column_config={"% tickets at close": st.column_config.NumberColumn(format="%.1f%%")})
+            st.subheader("Flow of committed tickets")
+            st.caption("Row = category at start · column = category at close · value = tickets")
             st.dataframe(rep["flujo"], use_container_width=True)
 
     # ---------------------------------------------------------------- 3
     with tabs[2]:
         comp = rep["componentes"]
         if comp.empty:
-            st.info("Sin datos de componentes.")
+            st.info("No component data.")
         elif sin_cierre:
-            bar_chart(list(comp["componente"]), {"Committed": list(comp["committed_tickets"]),
-                                                 "Bloqueados": list(comp["blocked_tickets"])}, unit=" tickets")
+            bar_chart(list(comp["component"]), {"Committed": list(comp["committed_tickets"]),
+                                                "Blocked": list(comp["blocked_tickets"])}, unit=" tickets")
             st.dataframe(comp, hide_index=True, use_container_width=True)
-            st.caption("Say/Do, delivered y carry over por componente aparecen con el snapshot de cierre.")
+            st.caption("Say/Do, delivered and carry over by component appear with the close snapshot.")
         else:
             cols = st.columns(len(comp))
             for i, (_, r) in enumerate(comp.iterrows()):
                 with cols[i]:
-                    st.markdown(f"#### {r['componente']}")
+                    st.markdown(f"#### {r['component']}")
                     st.metric("Say/Do", pct(r["say_do"]))
                     st.metric("Engineering", pct(r["engineering_ratio"]))
-                    st.caption(f"{r['committed_tickets']} tickets comprometidos · {r['blocked_tickets']} bloqueados")
-            bar_chart(list(comp["componente"]), {
+                    st.caption(f"{r['committed_tickets']} committed tickets · {r['blocked_tickets']} blocked")
+            bar_chart(list(comp["component"]), {
                 "Committed": list(comp["committed_tickets"]), "Delivered": list(comp["delivered_tickets"]),
                 "Carry over": list(comp["carry_over_tickets"]), "Added": list(comp["added_tickets"])},
                 unit=" tickets")
@@ -314,113 +324,107 @@ def pagina_reporte():
     with tabs[3]:
         bl = rep["blockers"]
         k = st.columns(4)
-        k[0].metric("Tickets bloqueados", len(bl))
-        k[1].metric("Bloqueados al inicio", s["blocked_start"])
-        dias = pd.to_numeric(bl["Días bloqueado"], errors="coerce") if len(bl) else pd.Series(dtype=float)
-        k[2].metric("Promedio días bloqueado", f"{dias.mean():.1f}" if dias.notna().any() else "—")
-        k[3].metric("Máximo días bloqueado", f"{dias.max():.0f}" if dias.notna().any() else "—")
+        k[0].metric("Blocked tickets", len(bl))
+        k[1].metric("Blocked at start", s["blocked_start"])
+        dias = pd.to_numeric(bl["Days blocked"], errors="coerce") if len(bl) else pd.Series(dtype=float)
+        k[2].metric("Average days blocked", f"{dias.mean():.1f}" if dias.notna().any() else "—")
+        k[3].metric("Max days blocked", f"{dias.max():.0f}" if dias.notna().any() else "—")
         if bl.empty:
-            st.success("Sin blockers en este snapshot 🎉")
+            st.success("No blockers in this snapshot 🎉")
         else:
-            st.caption("Puedes completar **Razón, Equipo Responsable, ETA y Próxima acción** aquí mismo y guardar. "
-                       "Se guardan en data/notas_blockers.csv (no se modifica Jira).")
+            st.caption("You can fill in **Reason, Owning team, ETA and Next action** right here and save. "
+                       "They are stored in data/notas_blockers.csv (Jira is not modified).")
             edit = st.data_editor(
                 bl, hide_index=True, use_container_width=True, key="blk_editor",
-                disabled=[c for c in bl.columns if c not in ("Razón", "Equipo Responsable", "ETA", "Próxima acción")],
-                column_config={"Días bloqueado": st.column_config.NumberColumn(format="%d d"),
-                               "Último comentario": st.column_config.TextColumn(width="large")})
-            if st.button("💾 Guardar notas de blockers", type="primary"):
-                save_notes(cfg, edit.rename(columns={"Ticket": "key", "Razón": "razon_bloqueo",
-                                                     "Equipo Responsable": "equipo_responsable",
-                                                     "ETA": "eta", "Próxima acción": "proxima_accion"}))
-                st.success("Notas guardadas")
+                disabled=[c for c in bl.columns if c not in ("Reason", "Owning team", "ETA", "Next action")],
+                column_config={"Days blocked": st.column_config.NumberColumn(format="%d d"),
+                               "Last comment": st.column_config.TextColumn(width="large")})
+            if st.button("💾 Save blocker notes", type="primary"):
+                save_notes(cfg, edit.rename(columns={"Ticket": "key", "Reason": "razon_bloqueo",
+                                                     "Owning team": "equipo_responsable",
+                                                     "ETA": "eta", "Next action": "proxima_accion"}))
+                st.success("Notes saved")
                 st.rerun()
-            bar_chart(list(bl["Ticket"]), {"Días bloqueado": [float(x) if pd.notna(x) else 0 for x in bl["Días bloqueado"]]},
-                      horizontal=True, height=max(220, 34 * len(bl)), unit=" días")
+            bar_chart(list(bl["Ticket"]), {"Days blocked": [float(x) if pd.notna(x) else 0 for x in bl["Days blocked"]]},
+                      horizontal=True, height=max(220, 34 * len(bl)), unit=" days")
 
     # ---------------------------------------------------------------- 5
     with tabs[4]:
         co = rep["carry_over"]
         if sin_cierre:
-            st.info("El carry over se calcula al **cierre** del sprint: son los tickets que siguen en el sprint "
-                    "sin llegar a Done. Con un snapshot **intermedio** puedes ver cómo va a la fecha.", icon="⏳")
+            st.info("Carry over is calculated at sprint **close**: the tickets still in the sprint that did not "
+                    "reach Done. With a **mid-sprint** snapshot you can see how it is going to date.", icon="⏳")
             carry_in_tabla(rep["carry_in"], s)
         else:
             carry_over_tab(co, s, intermedio)
-            with st.expander(f"Carry over traído de sprints anteriores ({s['carry_in']} tickets)"):
+            with st.expander(f"Carry over brought in from previous sprints ({s['carry_in']} tickets)"):
                 carry_in_tabla(rep["carry_in"], s)
 
-    # ------------------------------------------------------------ histórico
+    # ------------------------------------------------------------ history
     with tabs[5]:
         historico_tab(lst, m)
 
-    # --------------------------------------------------------------- detalle
+    # --------------------------------------------------------------- detail
     with tabs[6]:
-        d = rep["detalle"]
-        filtro = st.multiselect("Resultado", sorted(d["resultado"].unique()), default=sorted(d["resultado"].unique()))
-        vista = d[d["resultado"].isin(filtro)][["key", "summary", "issue_type", "componente", "assignee",
-                                                 "categoria_ini", "categoria_fin",
-                                                 "resultado", "num_sprints"]]
-        st.dataframe(vista, hide_index=True, use_container_width=True)
+        d = detail_table(rep["detalle"])
+        filtro = st.multiselect("Outcome", sorted(d["outcome"].unique()), default=sorted(d["outcome"].unique()))
+        st.dataframe(d[d["outcome"].isin(filtro)], hide_index=True, use_container_width=True)
 
 
 def carry_in_tabla(ci: pd.DataFrame, s: dict):
-    """Tickets del compromiso que ya venían de sprints anteriores (tabla tipo blockers)."""
+    """Committed tickets that were already in previous sprints (blocker-style table)."""
     k = st.columns(4)
-    k[0].metric("Carry over traído", f"{len(ci)} tickets",
-                help="Tickets del compromiso que ya estuvieron en otro sprint (según el campo Sprint de Jira).")
-    k[1].metric("% del compromiso", pct(len(ci) / s["committed"]) if s["committed"] else "—")
-    k[2].metric("Arrastrados 3+ sprints", int((ci["Sprints arrastrado"] >= 3).sum()) if len(ci) else 0)
-    k[3].metric("Bloqueados al inicio", int((ci["Bloqueado al inicio"] == "Sí").sum()) if len(ci) else 0)
+    k[0].metric("Carried-in carry over", f"{len(ci)} tickets",
+                help="Committed tickets that were already in another sprint (according to the Jira Sprint field).")
+    k[1].metric("% of commitment", pct(len(ci) / s["committed"]) if s["committed"] else "—")
+    k[2].metric("Carried 3+ sprints", int((ci["Sprints carried"] >= 3).sum()) if len(ci) else 0)
+    k[3].metric("Blocked at start", int((ci["Blocked at start"] == "Yes").sum()) if len(ci) else 0)
     if ci.empty:
-        st.success("Ningún ticket del compromiso viene de sprints anteriores 🎉")
+        st.success("No committed ticket comes from a previous sprint 🎉")
         return
     st.dataframe(ci, hide_index=True, use_container_width=True,
-                 column_config={"Resumen": st.column_config.TextColumn(width="large"),
-                                "Sprints anteriores": st.column_config.TextColumn(width="medium")})
+                 column_config={"Summary": st.column_config.TextColumn(width="large"),
+                                "Previous sprints": st.column_config.TextColumn(width="medium")})
 
 
 def carry_over_tab(co: pd.DataFrame, s: dict, intermedio: bool):
     if intermedio:
-        st.caption("A la fecha (snapshot intermedio): tickets que hoy siguen sin Done.")
+        st.caption("To date (mid-sprint snapshot): tickets that are still not Done today.")
     k = st.columns(4)
-    k[0].metric("Tickets en carry over", len(co))
-    k[1].metric("Del compromiso", s["carry_over_committed"])
-    k[2].metric("% del compromiso", pct(s["carry_over_committed"] / s["committed"]) if s["committed"] else "—")
-    k[3].metric("Arrastrados 2+ sprints", int((co["Sprints arrastrado"] > 1).sum()) if len(co) else 0)
+    k[0].metric("Tickets in carry over", len(co))
+    k[1].metric("From the commitment", s["carry_over_committed"])
+    k[2].metric("% of commitment", pct(s["carry_over_committed"] / s["committed"]) if s["committed"] else "—")
+    k[3].metric("Carried 2+ sprints", int((co["Sprints carried"] > 1).sum()) if len(co) else 0)
     if co.empty:
         return
     a, b, c = st.columns(3)
     with a:
-        st.markdown("**Por motivo (tickets)**")
-        x = co.groupby("Motivo")["Ticket"].count().sort_values(ascending=False)
+        st.markdown("**By reason (tickets)**")
+        x = co.groupby("Reason")["Ticket"].count().sort_values(ascending=False)
         bar_chart(list(x.index), {"tickets": list(x.values)}, horizontal=True, height=260)
     with b:
-        st.markdown("**Por componente (tickets)**")
+        st.markdown("**By component (tickets)**")
         x = co.groupby("Component")["Ticket"].count()
         bar_chart(list(x.index), {"tickets": list(x.values)}, horizontal=True, height=260)
     with c:
-        st.markdown("**Antigüedad (# sprints)**")
-        x = co.groupby("Sprints arrastrado")["Ticket"].count()
+        st.markdown("**Age (# sprints)**")
+        x = co.groupby("Sprints carried")["Ticket"].count()
         bar_chart([f"{i} sprint(s)" for i in x.index], {"tickets": list(x.values)}, height=260)
     st.dataframe(co, hide_index=True, use_container_width=True)
 
 
 def carry_over_por_sprint_chart(h: pd.DataFrame):
-    """Carry over de cada sprint: lo que venía del compromiso + lo que venía de scope agregado."""
+    """Carry over of each sprint: the part from the commitment + the part from added scope."""
     comp = list(h["carry_over_committed"])
     agregado = [t - c for t, c in zip(h["carry_over"], comp)]
     tasa = [c / n if n else None for c, n in zip(comp, h["committed"])]
-    try:
-        superficie = "#0e1117" if st.context.theme.type == "dark" else "#ffffff"
-    except Exception:
-        superficie = "#ffffff"
+    superficie = _surface()
     fig = go.Figure()
-    for name, vals, color in (("Del compromiso", comp, "#2a78d6"), ("De scope agregado", agregado, "#86b6ef")):
+    for name, vals, color in (("From commitment", comp, "#2a78d6"), ("From added scope", agregado, "#86b6ef")):
         fig.add_bar(name=name, x=list(h["sprint"]), y=vals, marker=dict(color=color, line=dict(color=superficie, width=2)),
                     hovertemplate=f"%{{x}}<br>{name}: %{{y}} tickets<extra></extra>")
     for x, total, r in zip(h["sprint"], h["carry_over"], tasa):
-        fig.add_annotation(x=x, y=total, text=f"<b>{total}</b>" + (f" · {r:.0%} del compromiso" if r is not None else ""),
+        fig.add_annotation(x=x, y=total, text=f"<b>{total}</b>" + (f" · {r:.0%} of commitment" if r is not None else ""),
                            showarrow=False, yshift=12, font=dict(size=12))
     fig.update_layout(barmode="stack", height=340, bargap=0.45, margin=dict(l=10, r=10, t=40, b=10),
                       legend=dict(orientation="h", y=1.15, x=0, traceorder="normal"), plot_bgcolor="rgba(0,0,0,0)",
@@ -433,20 +437,20 @@ def carry_over_por_sprint_chart(h: pd.DataFrame):
 def historico_tab(lst: pd.DataFrame, m: dict):
     h = history(cfg, lst, load_snapshot)
     if h.empty:
-        st.info("Se necesita al menos un sprint con snapshot de inicio y de cierre.")
+        st.info("At least one sprint with a start and a close snapshot is needed.")
         return
-    todos = list(h["sprint"])  # en orden cronológico
-    sel = st.multiselect("Sprints a comparar", todos, default=todos[-8:], key="hist_sprints",
-                         help="Elige qué sprints mostrar en las gráficas y la tabla de esta pestaña.")
+    todos = list(h["sprint"])  # chronological order
+    sel = st.multiselect("Sprints to compare", todos, default=todos[-8:], key="hist_sprints",
+                         help="Choose which sprints to show in the charts and table of this tab.")
     h = h[h["sprint"].isin(sel)]
     if h.empty:
-        st.info("Elige al menos un sprint.")
+        st.info("Choose at least one sprint.")
         return
 
-    st.subheader("Carry over por sprint")
+    st.subheader("Carry over by sprint")
     carry_over_por_sprint_chart(h)
 
-    st.subheader("Say/Do y Engineering delivery")
+    st.subheader("Say/Do and Engineering delivery")
     fig = go.Figure()
     for i, (col, name) in enumerate([("say_do_ratio", "Say/Do"),
                                      ("engineering_delivery_ratio", "Engineering delivery")]):
@@ -455,7 +459,7 @@ def historico_tab(lst: pd.DataFrame, m: dict):
                             line=dict(color=SERIES[i], width=2), marker=dict(size=8),
                             text=[pct(v) for v in h[col]], textposition="top center")
     fig.add_hline(y=m.get("meta_say_do", .8), line_dash="dot", line_color="gray",
-                  annotation_text="meta Say/Do")
+                  annotation_text="Say/Do target")
     fig.update_layout(height=360, yaxis_tickformat=".0%", margin=dict(l=10, r=10, t=30, b=10),
                       legend=dict(orientation="h", y=1.12), plot_bgcolor="rgba(0,0,0,0)",
                       paper_bgcolor="rgba(0,0,0,0)")
@@ -468,29 +472,29 @@ def historico_tab(lst: pd.DataFrame, m: dict):
 
 
 # ========================================================================
-#  ⬇️ EXTRACCIÓN
+#  ⬇️ EXTRACTION
 # ========================================================================
-@st.cache_data(ttl=600, show_spinner="Buscando sprints en Jira…")
+@st.cache_data(ttl=600, show_spinner="Looking up sprints in Jira…")
 def _sprints_jira(cfg_yaml: str) -> list[dict]:
     return sprints_en_filtro(yaml.safe_load(cfg_yaml))
 
 
 def selector_sprint() -> str | None:
-    """Lista de sprints sacada de Jira (campo Sprint de los tickets del filtro). None = detectar el activo."""
-    AUTO, OTRO = "🔎 Detectar el sprint activo automáticamente", "✏️ Escribir otro nombre…"
-    estado_txt = {"active": "activo", "future": "futuro", "closed": "cerrado"}
+    """Sprint list taken from Jira (Sprint field of the filter's tickets). None = detect the active one."""
+    AUTO, OTRO = "🔎 Detect the active sprint automatically", "✏️ Type another name…"
+    estado_txt = {"active": "active", "future": "future", "closed": "closed"}
     usa_comodin = "{sprint}" in (cfg.get("jira", {}).get("jql") or "")
 
     jira, aviso = [], ""
     if not env_ok():
-        aviso = "Sin credenciales: no se pueden traer los sprints de Jira."
+        aviso = "No credentials: sprints cannot be loaded from Jira."
     elif usa_comodin:
-        aviso = "Tu JQL usa {sprint}, así que hay que elegir el sprint (no se puede consultar sin él)."
+        aviso = "Your JQL uses {sprint}, so a sprint must be chosen (Jira cannot be queried without it)."
     else:
         try:
             jira = _sprints_jira(yaml.safe_dump(cfg, allow_unicode=True))
         except Exception as e:
-            aviso = f"No se pudieron traer los sprints de Jira: {e}"
+            aviso = f"Could not load sprints from Jira: {e}"
 
     opciones = {} if usa_comodin else {AUTO: None}
     activos = []
@@ -500,154 +504,156 @@ def selector_sprint() -> str | None:
         if s["state"] == "active":
             activos.append(etiqueta)
     ya = {v for v in opciones.values() if v}
-    for nombre in list_snapshots(cfg)["sprint"].drop_duplicates():  # sprints de snapshots ya guardados
+    for nombre in list_snapshots(cfg)["sprint"].drop_duplicates():  # sprints of saved snapshots
         if nombre not in ya and not str(nombre).startswith("DEMO"):
-            opciones[f"{nombre} · ya tiene snapshots"] = nombre
+            opciones[f"{nombre} · already has snapshots"] = nombre
     opciones[OTRO] = OTRO
 
-    default =list(opciones).index(activos[0]) if activos else 0
+    default = list(opciones).index(activos[0]) if activos else 0
     elegido = st.selectbox("Sprint", list(opciones), index=default,
-                           help="Sale del campo Sprint de los tickets de tu filtro en Jira. "
-                                "Usa el mismo sprint en el inicio y en el cierre.")
+                           help="Taken from the Sprint field of your Jira filter's tickets. "
+                                "Use the same sprint for the start and the close snapshot.")
     originales = next((s.get("originales", []) for s in jira if s["name"] == opciones[elegido]), [])
     if any(o != opciones[elegido] for o in originales):
-        st.caption("En Jira: " + " · ".join(originales))
+        st.caption("In Jira: " + " · ".join(originales))
     if aviso:
         st.caption(f"⚠️ {aviso}")
-    if jira and st.button("🔄 Actualizar lista de sprints", key="refrescar_sprints"):
+    if jira and st.button("🔄 Refresh sprint list", key="refrescar_sprints"):
         _sprints_jira.clear()
         st.rerun()
     if opciones[elegido] == OTRO:
-        return st.text_input("Nombre del sprint", placeholder="PI34.1").strip() or None
+        return st.text_input("Sprint name", placeholder="PI34.1").strip() or None
     return opciones[elegido]
 
 
 def pagina_extraccion():
-    st.title("⬇️ Extracción desde Jira")
+    st.title("⬇️ Extraction from Jira")
     try:
-        jql_preview = build_jql(cfg, "<nombre del sprint>")
+        jql_preview = build_jql(cfg, "<sprint name>")
     except ValueError as e:
         jql_preview = f"⚠️ {e}"
     st.code(jql_preview, language="sql")
     if not env_ok():
-        st.error("Faltan credenciales. Ve a ⚙️ Configuración → Conexión.")
+        st.error("Missing credentials. Go to ⚙️ Settings → Connection.")
 
     c1, c2 = st.columns(2)
-    tipo = c1.radio("Tipo de snapshot", ["inicio", "cierre", "intermedio"], horizontal=True,
-                    help="inicio = compromiso (martes 9:00) · cierre = resultado (martes 17:30) · "
-                         "intermedio = foto a mitad de sprint")
+    tipo = c1.radio("Snapshot type", ["inicio", "cierre", "intermedio"], horizontal=True, format_func=tipo_txt,
+                    help="start = commitment (Tuesday 9:00) · close = outcome (Tuesday 17:30) · "
+                         "mid-sprint = snapshot in the middle of the sprint")
     with c2:
         sprint = selector_sprint()
-    ir = st.button("▶️ Ejecutar extracción", type="primary", disabled=not env_ok())
+    ir = st.button("▶️ Run extraction", type="primary", disabled=not env_ok())
     if ir:
         logs = []
-        with st.status("Extrayendo de Jira...", expanded=True) as stt:
+        with st.status("Extracting from Jira...", expanded=True) as stt:
             try:
                 df, path = extract(cfg, tipo, sprint, log=lambda t: (logs.append(t), st.write(t)))
                 export_powerbi(cfg)
-                stt.update(label=f"Listo: {len(df)} tickets · {os.path.basename(path)}", state="complete")
+                stt.update(label=f"Done: {len(df)} tickets · {os.path.basename(path)}", state="complete")
             except Exception as e:
-                stt.update(label="Error en la extracción", state="error")
+                stt.update(label="Extraction error", state="error")
                 st.exception(e)
 
-    st.subheader("Snapshots guardados")
+    st.subheader("Saved snapshots")
     lst = list_snapshots(cfg)
     if lst.empty:
-        st.caption("Ninguno todavía.")
+        st.caption("None yet.")
     else:
-        st.dataframe(lst.drop(columns="archivo"), hide_index=True, use_container_width=True)
-        with st.expander("🗑️ Borrar un snapshot"):
-            opts = {f"{r['sprint']} · {r['tipo']} · {r['fecha']}": r["archivo"] for _, r in lst.iterrows()}
+        vista = lst.drop(columns="archivo").assign(tipo=lst["tipo"].map(tipo_txt)) \
+                   .rename(columns={"tipo": "type", "fecha": "date"})
+        st.dataframe(vista, hide_index=True, use_container_width=True)
+        with st.expander("🗑️ Delete a snapshot"):
+            opts = {f"{r['sprint']} · {tipo_txt(r['tipo'])} · {r['fecha']}": r["archivo"] for _, r in lst.iterrows()}
             sel = st.selectbox("Snapshot", list(opts))
-            ok = st.checkbox("Confirmo que quiero borrarlo (no se puede deshacer)")
-            if st.button("Borrar", disabled=not ok):
+            ok = st.checkbox("I confirm I want to delete it (cannot be undone)")
+            if st.button("Delete", disabled=not ok):
                 os.remove(opts[sel])
                 st.rerun()
 
     st.subheader("Power BI")
     out = data_dir(cfg) / "powerbi"
-    st.caption(f"Los CSV se regeneran después de cada extracción en: `{out}`. "
-               "En Power BI: Obtener datos → Carpeta (o Texto/CSV) y apunta a esa ruta; luego 'Actualizar'.")
-    if st.button("🔄 Regenerar CSVs de Power BI"):
+    st.caption(f"The CSVs are regenerated after each extraction in: `{out}`. "
+               "In Power BI: Get data → Folder (or Text/CSV), point to that path, then 'Refresh'.")
+    if st.button("🔄 Regenerate Power BI CSVs"):
         files = export_powerbi(cfg)
-        st.success(f"{len(files)} archivos generados")
+        st.success(f"{len(files)} files generated")
     if out.exists():
         cols = st.columns(5)
         for i, p in enumerate(sorted(out.glob("*.csv"))):
             cols[i % 5].download_button(p.name, p.read_bytes(), p.name, "text/csv", key=f"pbi_{p.name}")
 
-    st.subheader("Datos de ejemplo")
+    st.subheader("Sample data")
     c1, c2 = st.columns(2)
-    if c1.button("Generar 4 sprints demo"):
+    if c1.button("Generate 4 demo sprints"):
         demo.generate(cfg)
         export_powerbi(cfg)
         st.rerun()
-    if c2.button("Borrar sprints demo"):
+    if c2.button("Delete demo sprints"):
         for p in (lambda l: l[l["sprint"].astype(str).str.startswith("DEMO")])(list_snapshots(cfg))["archivo"]:
             os.remove(p)
         export_powerbi(cfg)
         st.rerun()
 
-    st.subheader("Programación automática")
-    st.markdown(f"Horario configurado: **{cfg.get('horario', {}).get('inicio')}** (inicio) y "
-                f"**{cfg.get('horario', {}).get('cierre')}** (cierre). Para que corra solo:")
-    st.code(f'powershell -ExecutionPolicy Bypass -File "{BASE_DIR / "scripts" / "programar_windows.ps1"}"',
+    st.subheader("Automatic scheduling")
+    st.markdown(f"Configured schedule: **{cfg.get('horario', {}).get('inicio')}** (start) and "
+                f"**{cfg.get('horario', {}).get('cierre')}** (close). To run it automatically:")
+    st.code(f'powershell -ExecutionPolicy Bypass -File "{BASE_DIR / "scripts" / "schedule_windows.ps1"}"',
             language="powershell")
-    st.caption("Linux/Mac: ver scripts/crontab.txt. Detalles en el README.")
+    st.caption("Linux/Mac: see scripts/crontab.txt. Details in the README.")
 
 
 # ========================================================================
-#  ⚙️ CONFIGURACIÓN
+#  ⚙️ SETTINGS
 # ========================================================================
 def pagina_config():
-    st.title("⚙️ Configuración")
+    st.title("⚙️ Settings")
     c = cfg
-    t = st.tabs(["Conexión", "Filtro / JQL", "Campos", "Estados", "Componentes",
-                 "Métricas y fórmulas", "General", "YAML avanzado"])
+    t = st.tabs(["Connection", "Filter / JQL", "Fields", "Statuses", "Components",
+                 "Metrics & formulas", "General", "Advanced YAML"])
 
-    # ---------------------------------------------------------- conexión
+    # ---------------------------------------------------------- connection
     with t[0]:
-        st.caption("Las credenciales se guardan en el archivo **.env** de esta carpeta (no en config.yaml).")
-        tipo = st.radio("Tipo de Jira", ["cloud", "server"], horizontal=True,
+        st.caption("Credentials are stored in the **.env** file in this folder (not in config.yaml).")
+        tipo = st.radio("Jira type", ["cloud", "server"], horizontal=True,
                         index=0 if c["jira"].get("tipo", "cloud") == "cloud" else 1,
-                        help="cloud = *.atlassian.net · server = Jira Server / Data Center en tu red")
-        url = st.text_input("URL de Jira", env.get("JIRA_URL", ""), placeholder="https://tuempresa.atlassian.net")
-        email = st.text_input("Correo (Cloud) o usuario", env.get("JIRA_EMAIL", ""),
-                              help="En Server con Personal Access Token déjalo vacío")
+                        help="cloud = *.atlassian.net · server = Jira Server / Data Center on your network")
+        url = st.text_input("Jira URL", env.get("JIRA_URL", ""), placeholder="https://yourcompany.atlassian.net")
+        email = st.text_input("Email (Cloud) or username", env.get("JIRA_EMAIL", ""),
+                              help="Leave empty on Server when using a Personal Access Token")
         token = st.text_input("API token / PAT", type="password",
-                              placeholder="(ya hay uno guardado — deja vacío para conservarlo)" if env.get("JIRA_TOKEN") else "")
-        ssl = st.checkbox("Verificar certificado SSL", c["jira"].get("verificar_ssl", True))
-        app_pw = st.text_input("Contraseña de la app web (opcional)", type="password",
-                               placeholder="(hay una guardada)" if env.get("APP_PASSWORD") else "sin contraseña")
+                              placeholder="(one is already saved — leave empty to keep it)" if env.get("JIRA_TOKEN") else "")
+        ssl = st.checkbox("Verify SSL certificate", c["jira"].get("verificar_ssl", True))
+        app_pw = st.text_input("Web app password (optional)", type="password",
+                               placeholder="(one is saved)" if env.get("APP_PASSWORD") else "no password")
         a, b = st.columns(2)
-        if a.button("💾 Guardar conexión", type="primary"):
+        if a.button("💾 Save connection", type="primary"):
             save_env({"JIRA_URL": url.strip().rstrip("/"), "JIRA_EMAIL": email.strip(),
                       "JIRA_TOKEN": token.strip() or None, "APP_PASSWORD": app_pw or None})
             c["jira"]["tipo"], c["jira"]["verificar_ssl"] = tipo, ssl
-            guardar(c, "Conexión guardada ✔ (recarga la página si cambiaste la contraseña)")
-        if b.button("🔌 Probar conexión"):
+            guardar(c, "Connection saved ✔ (reload the page if you changed the password)")
+        if b.button("🔌 Test connection"):
             try:
                 me = client_from_env(c).myself()
-                st.success(f"Conectado como **{me.get('displayName', me.get('name'))}**")
+                st.success(f"Connected as **{me.get('displayName', me.get('name'))}**")
             except Exception as e:
                 st.error(str(e))
 
-    # ------------------------------------------------------------ filtro
+    # ------------------------------------------------------------ filter
     with t[1]:
-        st.markdown("Pega el **número del filtro** o el **link completo** (ej. `https://...issues/?filter=12345`). "
-                    "Si llenas el JQL, ése tiene prioridad.")
-        fid = st.text_input("Filtro (ID o link)", c["jira"].get("filtro_id", ""))
+        st.markdown("Paste the **filter number** or the **full link** (e.g. `https://...issues/?filter=12345`). "
+                    "If you fill in the JQL, it takes priority.")
+        fid = st.text_input("Filter (ID or link)", c["jira"].get("filtro_id", ""))
         if fid:
-            st.caption(f"ID detectado: **{parse_filter_id(fid) or '❌ no se encontró un número'}**")
-        jql = st.text_area("JQL (opcional)", c["jira"].get("jql", ""), height=90,
-                           placeholder='project = QA AND sprint in openSprints()   ó   sprint = "{sprint}"')
-        ps = st.number_input("Tickets por página", 10, 500, int(c["jira"].get("page_size", 100)), step=10)
+            st.caption(f"Detected ID: **{parse_filter_id(fid) or '❌ no number found'}**")
+        jql = st.text_area("JQL (optional)", c["jira"].get("jql", ""), height=90,
+                           placeholder='project = QA AND sprint in openSprints()   or   sprint = "{sprint}"')
+        ps = st.number_input("Tickets per page", 10, 500, int(c["jira"].get("page_size", 100)), step=10)
         a, b = st.columns(2)
-        if a.button("💾 Guardar filtro", type="primary"):
+        if a.button("💾 Save filter", type="primary"):
             c["jira"]["filtro_id"] = parse_filter_id(fid)
             c["jira"]["jql"], c["jira"]["page_size"] = jql.strip(), int(ps)
             guardar(c)
-        if b.button("👀 Previsualizar resultados"):
+        if b.button("👀 Preview results"):
             try:
                 tmp = dict(c, jira=dict(c["jira"], filtro_id=parse_filter_id(fid), jql=jql.strip()))
                 q = build_jql(tmp, "SPRINT")
@@ -655,7 +661,7 @@ def pagina_config():
                 if not jql.strip() and parse_filter_id(fid):
                     try:
                         info = cli.filter_info(parse_filter_id(fid))
-                        st.info(f"Filtro **{info.get('name')}** → `{info.get('jql')}`")
+                        st.info(f"Filter **{info.get('name')}** → `{info.get('jql')}`")
                     except Exception:
                         pass
                 from core.snapshots import requested_fields
@@ -663,28 +669,30 @@ def pagina_config():
                 df = normalize(issues, tmp, datetime.now())
                 st.success(f"{len(df)} tickets")
                 st.dataframe(df[["key", "summary", "issue_type", "status", "categoria",
-                                 "componente", "sprint_actual", "bloqueado"]].head(200),
+                                 "componente", "sprint_actual", "bloqueado"]].head(200)
+                             .rename(columns={"categoria": "category", "componente": "component",
+                                              "sprint_actual": "current_sprint", "bloqueado": "blocked"}),
                              hide_index=True, use_container_width=True)
             except Exception as e:
                 st.error(str(e))
 
-    # ------------------------------------------------------------ campos
+    # ------------------------------------------------------------ fields
     with t[2]:
-        st.caption("IDs de campos personalizados (customfield_XXXXX). Usa el buscador si no los conoces.")
+        st.caption("Custom field IDs (customfield_XXXXX). Use the search below if you don't know them.")
         f = c.setdefault("campos", {})
-        f.pop("story_points", None)  # ya no se usa: todo se mide en tickets
+        f.pop("story_points", None)  # no longer used: everything is measured in tickets
         labels = {"sprint": "Sprint", "flagged": "Flagged / Impediment",
-                  "razon_bloqueo": "Razón de bloqueo (opcional)", "equipo_responsable": "Equipo responsable (opcional)",
-                  "eta": "ETA (opcional)", "proxima_accion": "Próxima acción (opcional)"}
+                  "razon_bloqueo": "Block reason (optional)", "equipo_responsable": "Owning team (optional)",
+                  "eta": "ETA (optional)", "proxima_accion": "Next action (optional)"}
         cols = st.columns(2)
         nuevos = {k: cols[i % 2].text_input(v, f.get(k, "") or "", key=f"campo_{k}")
                   for i, (k, v) in enumerate(labels.items())}
-        if st.button("💾 Guardar campos", type="primary"):
+        if st.button("💾 Save fields", type="primary"):
             f.update({k: v.strip() for k, v in nuevos.items()})
             guardar(c)
         st.divider()
-        busca = st.text_input("🔍 Buscar campo en Jira por nombre", placeholder="sprint, flag, team...")
-        if st.button("Buscar campos"):
+        busca = st.text_input("🔍 Search Jira fields by name", placeholder="sprint, flag, team...")
+        if st.button("Search fields"):
             try:
                 fl = pd.DataFrame(client_from_env(c).fields())
                 fl = fl[["id", "name", "custom"]] if "custom" in fl else fl[["id", "name"]]
@@ -694,19 +702,19 @@ def pagina_config():
             except Exception as e:
                 st.error(str(e))
 
-    # ----------------------------------------------------------- estados
+    # ----------------------------------------------------------- statuses
     with t[3]:
         buckets = list(c.get("orden_categorias", []))
-        st.caption("Asigna cada estado de Jira a una categoría del reporte. Puedes agregar filas (botón + abajo).")
-        rows = [{"Estado en Jira": s, "Categoría": b} for b, ss in (c.get("mapeo_estados") or {}).items() for s in ss or []]
+        st.caption("Map each Jira status to a report category. You can add rows (+ button below).")
+        rows = [{"Jira status": s, "Category": b} for b, ss in (c.get("mapeo_estados") or {}).items() for s in ss or []]
         if "estados_extra" in st.session_state:
-            ya = {r["Estado en Jira"].lower() for r in rows}
-            rows += [r for r in st.session_state["estados_extra"] if r["Estado en Jira"].lower() not in ya]
-        ed = st.data_editor(pd.DataFrame(rows), num_rows="dynamic", use_container_width=True, hide_index=True,
-                            key="estados_ed", column_config={"Categoría": st.column_config.SelectboxColumn(
-                                options=buckets, required=True)})
+            ya = {r["Jira status"].lower() for r in rows}
+            rows += [r for r in st.session_state["estados_extra"] if r["Jira status"].lower() not in ya]
+        ed = st.data_editor(pd.DataFrame(rows, columns=["Jira status", "Category"]), num_rows="dynamic",
+                            use_container_width=True, hide_index=True, key="estados_ed",
+                            column_config={"Category": st.column_config.SelectboxColumn(options=buckets, required=True)})
         a, b = st.columns(2)
-        if b.button("📥 Traer estados que aparecen en el filtro"):
+        if b.button("📥 Load statuses found in the filter"):
             try:
                 issues = client_from_env(c).search(build_jql(c, "SPRINT"), ["status"], 100)
                 vistos = {}
@@ -714,23 +722,23 @@ def pagina_config():
                     stt = it["fields"]["status"]
                     cat = (stt.get("statusCategory") or {}).get("key", "")
                     vistos[stt["name"]] = {"new": "To Do", "done": "Done"}.get(cat, "In Progress")
-                st.session_state["estados_extra"] = [{"Estado en Jira": k, "Categoría": v} for k, v in vistos.items()]
+                st.session_state["estados_extra"] = [{"Jira status": k, "Category": v} for k, v in vistos.items()]
                 st.rerun()
             except Exception as e:
                 st.error(str(e))
-        st.markdown("**Detección de bloqueados**")
+        st.markdown("**Blocked detection**")
         bq = c.setdefault("bloqueo", {})
         x1, x2 = st.columns(2)
-        por_estado = x1.checkbox("Categoría 'Blocked' = bloqueado", bq.get("por_estado", True))
-        por_flag = x2.checkbox("Ticket con Flag = bloqueado", bq.get("por_flag", True))
-        lbls = st.text_input("Labels que indican bloqueo (separados por coma)", ", ".join(bq.get("labels", [])))
-        orden = st.text_input("Orden de categorías (separadas por coma)", ", ".join(buckets),
-                              help="Puedes agregar categorías nuevas aquí, p.ej. 'Code Review'")
-        if a.button("💾 Guardar estados", type="primary"):
+        por_estado = x1.checkbox("'Blocked' category = blocked", bq.get("por_estado", True))
+        por_flag = x2.checkbox("Flagged ticket = blocked", bq.get("por_flag", True))
+        lbls = st.text_input("Labels that mean blocked (comma separated)", ", ".join(bq.get("labels", [])))
+        orden = st.text_input("Category order (comma separated)", ", ".join(buckets),
+                              help="You can add new categories here, e.g. 'Code Review'")
+        if a.button("💾 Save statuses", type="primary"):
             mapa = {}
-            for _, r in ed.dropna(subset=["Estado en Jira", "Categoría"]).iterrows():
-                if str(r["Estado en Jira"]).strip():
-                    mapa.setdefault(r["Categoría"], []).append(str(r["Estado en Jira"]).strip())
+            for _, r in ed.dropna(subset=["Jira status", "Category"]).iterrows():
+                if str(r["Jira status"]).strip():
+                    mapa.setdefault(r["Category"], []).append(str(r["Jira status"]).strip())
             c["mapeo_estados"] = mapa
             c["orden_categorias"] = [x.strip() for x in orden.split(",") if x.strip()]
             bq.update(por_estado=por_estado, por_flag=por_flag,
@@ -738,57 +746,60 @@ def pagina_config():
             st.session_state.pop("estados_extra", None)
             guardar(c)
 
-    # ------------------------------------------------------- componentes
+    # ------------------------------------------------------- components
     with t[4]:
         cp = c.setdefault("componentes", {})
         fuentes = ["components", "labels", "campo"]
-        fuente = st.radio("¿De dónde sale el componente?", fuentes, horizontal=True,
+        fuente = st.radio("Where does the component come from?", fuentes, horizontal=True,
                           index=fuentes.index(cp.get("fuente", "components")),
-                          format_func={"components": "Campo Components de Jira", "labels": "Labels",
-                                       "campo": "Campo personalizado"}.get)
-        campo = st.text_input("customfield (si es campo personalizado)", cp.get("campo", ""),
+                          format_func={"components": "Jira Components field", "labels": "Labels",
+                                       "campo": "Custom field"}.get)
+        campo = st.text_input("customfield (if custom field)", cp.get("campo", ""),
                               disabled=fuente != "campo")
-        valores = st.text_input("Componentes a reportar (separados por coma)", ", ".join(cp.get("valores", [])))
-        otro = st.text_input("Nombre para tickets sin componente", cp.get("sin_componente", "Otro"))
-        if st.button("💾 Guardar componentes", type="primary"):
-            cp.update(fuente=fuente, campo=campo.strip(), sin_componente=otro.strip() or "Otro",
+        valores = st.text_input("Components to report (comma separated)", ", ".join(cp.get("valores", [])))
+        otro = st.text_input("Name for tickets without a component", cp.get("sin_componente", "Other"))
+        if st.button("💾 Save components", type="primary"):
+            cp.update(fuente=fuente, campo=campo.strip(), sin_componente=otro.strip() or "Other",
                       valores=[v.strip() for v in valores.split(",") if v.strip()])
             guardar(c)
 
-    # ------------------------------------------------- métricas y fórmulas
+    # ------------------------------------------------- metrics and formulas
     with t[5]:
         mt = c.setdefault("metricas", {})
-        mt.pop("unidad", None)  # ya no se usa: todo se mide en tickets
+        mt.pop("unidad", None)  # no longer used: everything is measured in tickets
         buckets = list(c.get("orden_categorias", []))
         a, b = st.columns(2)
-        excl = b.text_input("Tipos de ticket excluidos", ", ".join(mt.get("tipos_excluidos", [])))
-        ent = a.multiselect("Cuenta como **Delivered** (Say/Do)", buckets,
+        excl = b.text_input("Excluded ticket types", ", ".join(mt.get("tipos_excluidos", [])))
+        ent = a.multiselect("Counts as **Delivered** (Say/Do)", buckets,
                             [x for x in mt.get("categorias_entregado", ["Done"]) if x in buckets])
-        ing = b.multiselect("Cuenta como **Engineering delivered**", buckets,
+        ing = b.multiselect("Counts as **Engineering delivered**", buckets,
                             [x for x in mt.get("categorias_ingenieria", ["Done"]) if x in buckets])
-        meta_sd = a.slider("Meta Say/Do", 0.0, 1.0, float(mt.get("meta_say_do", .8)), .05)
-        meta_en = b.slider("Meta Engineering", 0.0, 1.0, float(mt.get("meta_ingenieria", .9)), .05)
+        meta_sd = a.slider("Say/Do target", 0.0, 1.0, float(mt.get("meta_say_do", .8)), .05)
+        meta_en = b.slider("Engineering target", 0.0, 1.0, float(mt.get("meta_ingenieria", .9)), .05)
 
-        st.markdown("#### Fórmulas")
-        with st.expander("Variables disponibles"):
+        st.markdown("#### Formulas")
+        with st.expander("Available variables"):
             st.markdown("\n".join(f"- `{v}`" for v in VARIABLES))
-            st.caption("Todas son número de tickets.")
-            st.markdown("Operadores `+ - * / **` y funciones `min max abs round`. "
-                        "Las claves `say_do_ratio` y `engineering_delivery_ratio` alimentan las tarjetas principales.")
-        fdf = pd.DataFrame(c.get("formulas", []), columns=["clave", "nombre", "expresion", "formato"])
+            st.caption("All of them are numbers of tickets.")
+            st.markdown("Operators `+ - * / **` and functions `min max abs round`. "
+                        "The keys `say_do_ratio` and `engineering_delivery_ratio` feed the main tiles.")
+        cols_es = ["clave", "nombre", "expresion", "formato"]
+        cols_en = {"clave": "key", "nombre": "name", "expresion": "expression", "formato": "format"}
+        fdf = pd.DataFrame(c.get("formulas", []), columns=cols_es).rename(columns=cols_en)
         fed = st.data_editor(fdf, num_rows="dynamic", use_container_width=True, hide_index=True, key="form_ed",
-                             column_config={"formato": st.column_config.SelectboxColumn(options=["pct", "num", "int"]),
-                                            "expresion": st.column_config.TextColumn(width="large")})
+                             column_config={"format": st.column_config.SelectboxColumn(options=["pct", "num", "int"]),
+                                            "expression": st.column_config.TextColumn(width="large")})
+        fed = fed.rename(columns={v: k for k, v in cols_en.items()})
         x, y = st.columns(2)
         nuevo = dict(c)
         nuevo["formulas"] = [r for r in fed.fillna("").to_dict("records") if r["clave"] and r["expresion"]]
         nuevo["metricas"] = dict(mt, categorias_entregado=ent, categorias_ingenieria=ing,
                                  tipos_excluidos=[t_.strip() for t_ in excl.split(",") if t_.strip()],
                                  meta_say_do=meta_sd, meta_ingenieria=meta_en)
-        if x.button("🧪 Probar con el último sprint"):
+        if x.button("🧪 Test with the latest sprint"):
             lst = list_snapshots(c)
             if lst.empty:
-                st.warning("No hay snapshots para probar.")
+                st.warning("No snapshots to test with.")
             else:
                 spr = lst.iloc[0]["sprint"]
                 g = lst[lst["sprint"] == spr]
@@ -797,27 +808,28 @@ def pagina_config():
                 rep = build_report(load_snapshot((ini if len(ini) else g)["archivo"].iloc[-1]),
                                    load_snapshot(fin["archivo"].iloc[0]) if len(fin) else None, nuevo)
                 st.caption(f"Sprint: {spr}")
-                st.dataframe(pd.DataFrame(rep["formulas"])[["nombre", "texto", "error"]],
+                st.dataframe(pd.DataFrame(rep["formulas"])[["nombre", "texto", "error"]]
+                             .rename(columns={"nombre": "name", "texto": "value"}),
                              hide_index=True, use_container_width=True)
-        if y.button("💾 Guardar métricas y fórmulas", type="primary"):
+        if y.button("💾 Save metrics & formulas", type="primary"):
             guardar(nuevo)
 
     # ----------------------------------------------------------- general
     with t[6]:
         ap = c.setdefault("app", {})
-        titulo = st.text_input("Título del reporte", ap.get("titulo", "Sprint Report"))
-        equipo = st.text_input("Equipo", ap.get("equipo", ""))
+        titulo = st.text_input("Report title", ap.get("titulo", "Sprint Report"))
+        equipo = st.text_input("Team", ap.get("equipo", ""))
         h = c.setdefault("horario", {})
-        hi = st.text_input("Horario de inicio (informativo)", h.get("inicio", "Martes 09:00"))
-        hc = st.text_input("Horario de cierre (informativo)", h.get("cierre", "Martes 17:30"))
+        hi = st.text_input("Start schedule (informational)", h.get("inicio", "Tuesday 09:00"))
+        hc = st.text_input("Close schedule (informational)", h.get("cierre", "Tuesday 17:30"))
         sp = c.setdefault("sprints", {})
-        patron = st.text_input("Patrón del nombre de sprint (regex)", sp.get("patron", PATRON_SPRINT_DEFAULT),
-                               help="Saca el nombre limpio del campo Sprint de Jira, ej. 'QA - PI34.1 Automation' "
-                                    "→ 'PI34.1'. Vacío = usar el nombre completo de Jira.")
-        prueba = st.text_input("Probar con un nombre de Jira", placeholder="QA - PI34.1 Automation")
+        patron = st.text_input("Sprint name pattern (regex)", sp.get("patron", PATRON_SPRINT_DEFAULT),
+                               help="Extracts the clean name from the Jira Sprint field, e.g. 'QA - PI34.1 Automation' "
+                                    "→ 'PI34.1'. Empty = use the full Jira name.")
+        prueba = st.text_input("Test with a Jira name", placeholder="QA - PI34.1 Automation")
         if prueba:
             st.caption(f"→ **{normaliza_sprint(prueba, {'sprints': {'patron': patron}})}**")
-        if st.button("💾 Guardar general", type="primary"):
+        if st.button("💾 Save general", type="primary"):
             ap.update(titulo=titulo, equipo=equipo)
             h.update(inicio=hi, cierre=hc)
             sp.update(patron=patron.strip())
@@ -825,47 +837,48 @@ def pagina_config():
 
     # -------------------------------------------------------------- yaml
     with t[7]:
-        st.caption("Edición directa de config.yaml. Se guarda una copia en config.backup.yaml antes de sobrescribir.")
+        st.caption("Edit config.yaml directly. A copy is saved to config.backup.yaml before overwriting.")
         raw = st.text_area("config.yaml", yaml.safe_dump(c, allow_unicode=True, sort_keys=False), height=500)
         a, b = st.columns(2)
-        if a.button("💾 Guardar YAML", type="primary"):
+        if a.button("💾 Save YAML", type="primary"):
             try:
                 guardar(yaml.safe_load(raw))
             except yaml.YAMLError as e:
-                st.error(f"YAML inválido: {e}")
+                st.error(f"Invalid YAML: {e}")
         bk = BASE_DIR / "config.backup.yaml"
-        if bk.exists() and b.button("↩️ Restaurar respaldo anterior"):
-            guardar(yaml.safe_load(bk.read_text(encoding="utf-8")), "Respaldo restaurado ✔")
+        if bk.exists() and b.button("↩️ Restore previous backup"):
+            guardar(yaml.safe_load(bk.read_text(encoding="utf-8")), "Backup restored ✔")
 
 
 # ========================================================================
-#  ❓ AYUDA
+#  ❓ HELP
 # ========================================================================
 def pagina_ayuda():
-    st.title("❓ Cómo se calcula")
+    st.title("❓ How it is calculated")
     st.markdown("""
-| Métrica | Definición (por defecto) |
+| Metric | Definition (default) |
 |---|---|
-| **Total committed** | Tickets en el snapshot de **inicio** |
-| **Delivered** | Comprometidos que al **cierre** están en *Done* |
+| **Total committed** | Tickets in the **start** snapshot |
+| **Carried-in carry over** | Committed tickets that were already in previous sprints (Jira Sprint field) |
+| **Delivered** | Committed tickets that are *Done* at **close** |
 | **Say/Do ratio** | Delivered ÷ Committed |
-| **Engineering delivery ratio** | Comprometidos en *Done + Ready for Acceptance + Verifying* ÷ Committed |
-| **Carry over** | Todo lo que está en el sprint al cierre y no está *Done* |
-| **Added scope** | Tickets presentes al cierre que no estaban al inicio |
-| **Removido** | Estaban al inicio y ya no están al cierre |
-| **Blocked** | Al cierre: categoría *Blocked*, flag, o label de bloqueo |
+| **Engineering delivery ratio** | Committed tickets in *Done + Ready for Acceptance + Verifying* ÷ Committed |
+| **Carry over** | Everything in the sprint at close that is not *Done* |
+| **Added scope** | Tickets present at close that were not there at start |
+| **Removed** | Present at start, no longer present at close |
+| **Blocked** | At close: *Blocked* category, flag, or blocking label |
 
-Todo se mide en **número de tickets**. Se ajusta en ⚙️ Configuración (qué estados cuentan, fórmulas).
+Everything is measured in **number of tickets**. Adjust it in ⚙️ Settings (which statuses count, formulas).
 
-**Flujo semanal**
-1. Martes 9:00 → snapshot **inicio** (compromiso).
-2. (Opcional) snapshots **intermedios** para seguimiento.
-3. Martes siguiente 17:30 → snapshot **cierre**, *antes* de cerrar el sprint en Jira
-   si tu filtro usa `openSprints()`.
-4. El reporte compara ambos. Los CSV de Power BI se actualizan solos.
+**Weekly flow**
+1. Tuesday 9:00 → **start** snapshot (commitment).
+2. (Optional) **mid-sprint** snapshots for follow-up.
+3. Next Tuesday 17:30 → **close** snapshot, *before* closing the sprint in Jira
+   if your filter uses `openSprints()`.
+4. The report compares both. The Power BI CSVs update automatically.
 """)
 
 
 # ------------------------------------------------------------------ router
-{"📊 Reporte": pagina_reporte, "⬇️ Extracción": pagina_extraccion,
- "⚙️ Configuración": pagina_config, "❓ Ayuda": pagina_ayuda}[seccion]()
+{"📊 Report": pagina_reporte, "⬇️ Extraction": pagina_extraccion,
+ "⚙️ Settings": pagina_config, "❓ Help": pagina_ayuda}[seccion]()

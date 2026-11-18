@@ -3,3 +3,4 @@ data/
 config.backup.yaml
 __pycache__/
 .venv/
+*.py.txt

@@ -1,20 +1,20 @@
-"""Cálculo de métricas del sprint comparando snapshot de inicio vs cierre.
+"""Sprint metrics: compares the start snapshot against the close snapshot.
 
-Definiciones (todas configurables en config.yaml -> metricas / formulas):
-  committed            tickets presentes en el snapshot de INICIO (el compromiso)
-  delivered            committed que al CIERRE están en categorias_entregado (Done)
-  engineering_done     committed que al CIERRE están en categorias_ingenieria
-                       (Done + Ready for Acceptance + Verifying por defecto)
-  added                tickets que están al cierre pero no al inicio (scope agregado)
-  added_delivered      added que terminaron en categorias_entregado
-  removed              tickets que estaban al inicio y ya no al cierre
-  carry_over           todo lo que está al cierre y NO está entregado (pasa al siguiente sprint)
-  carry_over_committed sólo la parte comprometida de carry_over
-  blocked              bloqueados al cierre;  blocked_start = bloqueados al inicio
-  total_end            todo lo que está al cierre
-  carry_in             tickets del inicio que ya venían de sprints anteriores
+Definitions (configurable in config.yaml -> metricas / formulas):
+  committed            tickets present in the START snapshot (the commitment)
+  delivered            committed tickets that are in categorias_entregado (Done) at CLOSE
+  engineering_done     committed tickets that are in categorias_ingenieria at CLOSE
+                       (Done + Ready for Acceptance + Verifying by default)
+  added                tickets present at close but not at start (added scope)
+  added_delivered      added tickets that ended in categorias_entregado
+  removed              tickets present at start but no longer at close
+  carry_over           everything at close that is NOT delivered (moves to the next sprint)
+  carry_over_committed only the committed part of carry_over
+  blocked              blocked at close;  blocked_start = blocked at start
+  total_end            everything present at close
+  carry_in             start tickets that were already in previous sprints
 
-Todo se mide en número de tickets.
+Everything is measured in number of tickets.
 """
 from __future__ import annotations
 
@@ -28,16 +28,16 @@ from .config import normaliza_sprint
 VARIABLES = ["committed", "delivered", "engineering_done", "carry_over", "carry_over_committed",
              "added", "added_delivered", "removed", "blocked", "blocked_start", "total_end", "carry_in"]
 
-# Segmentos de la gráfica "Compromiso vs resultado" (en este orden, de más a menos avanzado).
-SEG_ENTREGADO = "Entregado"
-SEG_INGENIERIA = "En verificación / aceptación"   # categorias_ingenieria que no son Done
-SEG_EN_PROGRESO = "En progreso"
-SEG_SIN_INICIAR = "Sin iniciar"
-SEG_BLOQUEADO = "Bloqueado"
-SEG_REMOVIDO = "Removido del sprint"
+# Segments of the "Commitment vs outcome" chart (in this order, most to least advanced).
+SEG_ENTREGADO = "Delivered"
+SEG_INGENIERIA = "In verification / acceptance"   # categorias_ingenieria that are not Done
+SEG_EN_PROGRESO = "In progress"
+SEG_SIN_INICIAR = "Not started"
+SEG_BLOQUEADO = "Blocked"
+SEG_REMOVIDO = "Removed from sprint"
 SEGMENTOS = [SEG_ENTREGADO, SEG_INGENIERIA, SEG_EN_PROGRESO, SEG_SIN_INICIAR, SEG_BLOQUEADO, SEG_REMOVIDO]
-# avance = un solo azul de oscuro (más avanzado) a claro; bloqueado = rojo de alerta; removido = gris.
-# (color de relleno, color del número dentro del bloque)
+# progress = one blue, dark (most advanced) to light; blocked = alert red; removed = gray.
+# (fill color, color of the number inside the block)
 SEG_COLORES = {
     SEG_ENTREGADO: ("#184f95", "#ffffff"),
     SEG_INGENIERIA: ("#2a78d6", "#ffffff"),
@@ -47,23 +47,40 @@ SEG_COLORES = {
     SEG_REMOVIDO: ("#a3a29c", "#0b0b0b"),
 }
 
+# Groups of the stacked chart
+GRP_COMMITTED, GRP_ADDED = "Committed", "Added"
+
+# Carry over reason by category at close
 MOTIVOS = {
-    "To Do": "No iniciado",
-    "In Progress": "En desarrollo",
-    "Verifying": "En verificación (QA)",
-    "Ready for Acceptance": "Pendiente de aceptación",
-    "Blocked": "Bloqueado",
+    "To Do": "Not started",
+    "In Progress": "In development",
+    "Verifying": "In verification (QA)",
+    "Ready for Acceptance": "Pending acceptance",
+    "Blocked": "Blocked",
+}
+
+# Ticket detail table (app, Excel, Power BI): internal column -> English column
+DETAIL_COLUMNS = {
+    "key": "ticket", "summary": "summary", "issue_type": "issue_type", "componente": "component",
+    "assignee": "assignee", "categoria_ini": "category_start", "categoria_fin": "category_end",
+    "resultado": "outcome", "en_inicio": "in_start", "en_cierre": "in_end",
+    "bloqueado_fin": "blocked_end", "num_sprints": "num_sprints",
 }
 
 
-# ------------------------------------------------------- evaluador seguro
+def detail_table(d: pd.DataFrame) -> pd.DataFrame:
+    """Per-ticket comparison with English column names."""
+    return d[[c for c in DETAIL_COLUMNS if c in d]].rename(columns=DETAIL_COLUMNS)
+
+
+# ------------------------------------------------------- safe evaluator
 _OPS = {ast.Add: op.add, ast.Sub: op.sub, ast.Mult: op.mul, ast.Div: op.truediv,
         ast.Pow: op.pow, ast.USub: op.neg, ast.UAdd: op.pos}
 _FUNCS = {"min": min, "max": max, "abs": abs, "round": round}
 
 
 def eval_formula(expr: str, variables: dict):
-    """Evalúa una expresión aritmética con variables. Devuelve None si divide entre 0."""
+    """Evaluates an arithmetic expression with variables. Returns None on division by zero."""
     def _ev(n):
         if isinstance(n, ast.Expression):
             return _ev(n.body)
@@ -71,7 +88,7 @@ def eval_formula(expr: str, variables: dict):
             return n.value
         if isinstance(n, ast.Name):
             if n.id not in variables:
-                raise ValueError(f"Variable desconocida: {n.id}")
+                raise ValueError(f"Unknown variable: {n.id}")
             return variables[n.id]
         if isinstance(n, ast.BinOp) and type(n.op) in _OPS:
             return _OPS[type(n.op)](_ev(n.left), _ev(n.right))
@@ -79,7 +96,7 @@ def eval_formula(expr: str, variables: dict):
             return _OPS[type(n.op)](_ev(n.operand))
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in _FUNCS:
             return _FUNCS[n.func.id](*[_ev(a) for a in n.args])
-        raise ValueError("Expresión no permitida (sólo + - * / ** y min/max/abs/round)")
+        raise ValueError("Expression not allowed (only + - * / ** and min/max/abs/round)")
     try:
         return _ev(ast.parse(str(expr), mode="eval"))
     except ZeroDivisionError:
@@ -96,14 +113,14 @@ def format_value(v, formato: str) -> str:
     return f"{v:,.1f}"
 
 
-# ------------------------------------------------------------- comparación
+# ------------------------------------------------------------- comparison
 def _filtra(df: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     excl = {t.lower() for t in cfg.get("metricas", {}).get("tipos_excluidos", [])}
     return df[~df["issue_type"].str.lower().isin(excl)].copy()
 
 
 def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
-    """Une inicio y cierre por ticket y marca cada bandera."""
+    """Joins start and close per ticket and sets every flag."""
     m = cfg.get("metricas", {})
     entregado = set(m.get("categorias_entregado", ["Done"]))
     ingenieria = set(m.get("categorias_ingenieria", ["Done"]))
@@ -120,10 +137,10 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     d["en_inicio"] = d["_merge"].isin(["both", "left_only"])
     d["en_cierre"] = d["_merge"].isin(["both", "right_only"])
     d = d.drop(columns="_merge")
-    # campos "actuales": del cierre si existe, si no del inicio
+    # "current" fields: from close if present, otherwise from start
     for c in ["summary", "issue_type", "status", "categoria", "assignee", "reporter", "componente",
               "num_sprints", "priority", "labels"]:
-        if f"{c}_fin" in d:  # snapshots muy viejos pueden no traer alguna columna
+        if f"{c}_fin" in d:  # very old snapshots may lack a column
             d[c] = d[f"{c}_fin"].where(d["en_cierre"], d[f"{c}_ini"])
         else:
             d[c] = ""
@@ -146,17 +163,17 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
 
     def resultado(r):
         if r["f_removed"]:
-            return "Removido del sprint"
+            return "Removed from sprint"
         if r["f_delivered"]:
-            return "Entregado"
+            return "Delivered"
         if r["f_added_delivered"]:
-            return "Agregado y entregado"
+            return "Added and delivered"
         if r["f_added"]:
-            return "Agregado - pendiente"
+            return "Added - pending"
         return "Carry over"
     d["resultado"] = d.apply(resultado, axis=1)
 
-    # un solo segmento por ticket -> las partes suman exacto el total (gráfica apilada)
+    # one segment per ticket -> the parts add up exactly to the total (stacked chart)
     def segmento(r):
         if not r["en_cierre"]:
             return SEG_REMOVIDO
@@ -173,7 +190,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
 
 
 def variables(d: pd.DataFrame, cfg: dict) -> dict:
-    """Número de tickets de cada variable. `x_n` se conserva como alias de `x`."""
+    """Number of tickets for each variable. `x_n` is kept as an alias of `x`."""
     out = {}
     for v in VARIABLES:
         out[v] = out[f"{v}_n"] = int(d[f"f_{v}"].sum())
@@ -185,7 +202,7 @@ def eval_all(vars_: dict, cfg: dict) -> list[dict]:
     for f in cfg.get("formulas", []) or []:
         try:
             val, err = eval_formula(f["expresion"], vars_), ""
-        except Exception as e:  # fórmula mal escrita -> se muestra el error, no truena la app
+        except Exception as e:  # malformed formula -> show the error instead of crashing
             val, err = None, str(e)
         res.append({"clave": f.get("clave"), "nombre": f.get("nombre", f.get("clave")),
                     "valor": val, "texto": format_value(val, f.get("formato", "num")),
@@ -193,11 +210,11 @@ def eval_all(vars_: dict, cfg: dict) -> list[dict]:
     return res
 
 
-# ----------------------------------------------------------------- reporte
+# ----------------------------------------------------------------- report
 def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
                  notes: pd.DataFrame | None = None) -> dict:
-    # Sin cierre ni intermedio sólo se conoce el compromiso: lo que depende del resultado
-    # (delivered, carry over, Say/Do...) queda vacío en lugar de mostrar "todo es carry over".
+    # Without a close or mid-sprint snapshot only the commitment is known: anything that depends
+    # on the outcome (delivered, carry over, Say/Do...) stays empty instead of "everything is carry over".
     sin_cierre = end is None or end.empty
     if sin_cierre:
         end = start
@@ -207,35 +224,36 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
     if sin_cierre:
         for f in formulas:
             f.update(valor=None, texto="—", error="")
-        d["resultado"] = "En curso (sin cierre)"
+        d["resultado"] = "In progress (no close yet)"
     fx = {f["clave"]: f["valor"] for f in formulas}
     orden = cfg.get("orden_categorias", list(MOTIVOS) + ["Done"])
 
-    # --- página 1: composición de lo comprometido y lo agregado
+    # --- page 1: composition of committed and added scope
     composicion = pd.DataFrame(
         [{"grupo": g, "segmento": sg, "tickets": int(((d["segmento"] == sg) & d[mask]).sum())}
-         for g, mask in (("Comprometido", "f_committed"), ("Agregado", "f_added")) for sg in SEGMENTOS])
+         for g, mask in ((GRP_COMMITTED, "f_committed"), (GRP_ADDED, "f_added")) for sg in SEGMENTOS])
 
-    # --- página 2: breakdown por estado
+    # --- page 2: breakdown by status
     def agg(mask_col, df_mask):
         return d[df_mask].groupby("categoria_" + mask_col).agg(tickets=("key", "count"))
-    ini = agg("ini", d["en_inicio"]).add_suffix("_inicio")
-    fin = agg("fin", d["en_cierre"]).add_suffix("_cierre")
+    ini = agg("ini", d["en_inicio"]).add_suffix("_start")
+    fin = agg("fin", d["en_cierre"]).add_suffix("_end")
     status = pd.concat([ini, fin], axis=1).reindex(
         orden + [c for c in set(ini.index) | set(fin.index) if c not in orden]).fillna(0)
-    status.index.name = "categoria"
+    status.index.name = "category"
     status = status.reset_index()
-    for c in ["tickets_inicio", "tickets_cierre"]:
+    for c in ["tickets_start", "tickets_end"]:
         status[c] = status[c].astype(int)
-    tot = status["tickets_cierre"].sum()
-    status["pct_tickets_cierre"] = status["tickets_cierre"] / tot if tot else 0.0
+    tot = status["tickets_end"].sum()
+    status["pct_tickets_end"] = status["tickets_end"] / tot if tot else 0.0
 
     flujo = pd.crosstab(d.loc[d["f_committed"], "categoria_ini"],
-                        d.loc[d["f_committed"], "categoria_fin"].fillna("(removido)"))
+                        d.loc[d["f_committed"], "categoria_fin"].fillna("(removed)"))
     _ord = lambda idx: [c for c in orden if c in idx] + [c for c in idx if c not in orden]
     flujo = flujo.reindex(index=_ord(list(flujo.index)), columns=_ord(list(flujo.columns)))
+    flujo.index.name, flujo.columns.name = "start -> end", None
 
-    # --- página 3: breakdown por componente
+    # --- page 3: breakdown by component
     comp_rows = []
     comps = list(cfg.get("componentes", {}).get("valores", []))
     otros = sorted(set(d["componente"].dropna()) - set(comps))
@@ -246,7 +264,7 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         v = variables(sub, cfg)
         fx_c = {f["clave"]: f["valor"] for f in eval_all(v, cfg)}
         comp_rows.append({
-            "componente": c,
+            "component": c,
             "committed_tickets": v["committed"],
             "delivered_tickets": v["delivered"],
             "engineering_done_tickets": v["engineering_done"],
@@ -258,9 +276,9 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         })
     componentes = pd.DataFrame(comp_rows)
     if sin_cierre and len(componentes):
-        componentes = componentes[["componente", "committed_tickets", "blocked_tickets"]]
+        componentes = componentes[["component", "committed_tickets", "blocked_tickets"]]
 
-    # --- página 4: blockers
+    # --- page 4: blockers
     b = d[d["f_blocked"]].copy()
     if notes is not None and len(notes):
         n = notes.set_index("key")
@@ -268,36 +286,36 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
             nota = b["key"].map(n[col]) if col in n.columns else None
             if nota is not None:
                 b[f"{col}_fin"] = nota.where(nota.fillna("") != "", b[f"{col}_fin"])
-    def texto(col):  # snapshots viejos no traen algunas columnas
+    def texto(col):  # older snapshots lack some columns
         return b[col].fillna("").astype(str) if col in b else pd.Series("", index=b.index)
     blockers = pd.DataFrame({
-        "Ticket": b["key"], "Resumen": b["summary"], "Assignee": b["assignee"],
-        "Reporter": b["reporter"].fillna(""), "Component": b["componente"], "Estado": b["status"],
-        "Fecha de bloqueo": b["bloqueado_desde_fin"].fillna("").astype(str).str[:10],
-        "Días bloqueado": pd.to_numeric(b["dias_bloqueado_fin"], errors="coerce").astype("Int64"),
-        "Último comentario": texto("ultimo_comentario_fin"),
-        "Fecha último comentario": texto("fecha_ultimo_comentario_fin").str[:10],
-        "Razón": b["razon_bloqueo_fin"].fillna(""), "Equipo Responsable": b["equipo_responsable_fin"].fillna(""),
-        "ETA": b["eta_fin"].fillna(""), "Próxima acción": b["proxima_accion_fin"].fillna(""),
-    }).sort_values("Días bloqueado", ascending=False, na_position="last").reset_index(drop=True)
+        "Ticket": b["key"], "Summary": b["summary"], "Assignee": b["assignee"],
+        "Reporter": b["reporter"].fillna(""), "Component": b["componente"], "Status": b["status"],
+        "Blocked since": b["bloqueado_desde_fin"].fillna("").astype(str).str[:10],
+        "Days blocked": pd.to_numeric(b["dias_bloqueado_fin"], errors="coerce").astype("Int64"),
+        "Last comment": texto("ultimo_comentario_fin"),
+        "Last comment date": texto("fecha_ultimo_comentario_fin").str[:10],
+        "Reason": b["razon_bloqueo_fin"].fillna(""), "Owning team": b["equipo_responsable_fin"].fillna(""),
+        "ETA": b["eta_fin"].fillna(""), "Next action": b["proxima_accion_fin"].fillna(""),
+    }).sort_values("Days blocked", ascending=False, na_position="last").reset_index(drop=True)
 
-    # --- página 5: carry over
+    # --- page 5: carry over
     co = d[d["f_carry_over"]].copy()
-    co["motivo"] = co.apply(lambda r: "Bloqueado" if r["bloqueado_fin"]
+    co["motivo"] = co.apply(lambda r: "Blocked" if r["bloqueado_fin"]
                             else MOTIVOS.get(r["categoria_fin"], r["categoria_fin"]), axis=1)
-    co["origen"] = co["f_committed"].map({True: "Comprometido", False: "Agregado en el sprint"})
+    co["origen"] = co["f_committed"].map({True: "Committed", False: "Added during sprint"})
     carry = pd.DataFrame({
-        "Ticket": co["key"], "Resumen": co["summary"], "Tipo": co["issue_type"],
-        "Component": co["componente"], "Estado": co["status"], "Categoría": co["categoria_fin"],
-        "Motivo": co["motivo"], "Origen": co["origen"], "Owner": co["assignee"],
-        "Sprints arrastrado": pd.to_numeric(co["num_sprints"], errors="coerce").fillna(1).astype(int),
-    }).sort_values(["Sprints arrastrado", "Ticket"], ascending=[False, True]).reset_index(drop=True)
+        "Ticket": co["key"], "Summary": co["summary"], "Type": co["issue_type"],
+        "Component": co["componente"], "Status": co["status"], "Category": co["categoria_fin"],
+        "Reason": co["motivo"], "Origin": co["origen"], "Owner": co["assignee"],
+        "Sprints carried": pd.to_numeric(co["num_sprints"], errors="coerce").fillna(1).astype(int),
+    }).sort_values(["Sprints carried", "Ticket"], ascending=[False, True]).reset_index(drop=True)
     if sin_cierre:
         carry = carry.iloc[0:0]
 
     sprint_actual = normaliza_sprint(start["sprint"].iloc[0], cfg) if "sprint" in start and len(start) else ""
 
-    # --- carry over traído: tickets del compromiso que ya estuvieron en sprints anteriores
+    # --- carried-in: committed tickets that were already in previous sprints
     def anteriores(txt):
         vistos = []
         for x in str(txt or "").split(";"):
@@ -307,14 +325,14 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         return " → ".join(vistos)
     ci = d[d["f_carry_in"]]
     carry_in = pd.DataFrame({
-        "Ticket": ci["key"], "Resumen": ci["summary"], "Assignee": ci["assignee_ini"].fillna(""),
+        "Ticket": ci["key"], "Summary": ci["summary"], "Assignee": ci["assignee_ini"].fillna(""),
         "Reporter": ci["reporter_ini"].fillna("") if "reporter_ini" in ci else "",
-        "Component": ci["componente_ini"], "Estado al inicio": ci["status_ini"],
-        "Sprints arrastrado": pd.to_numeric(ci["num_sprints_ini"], errors="coerce").fillna(1).astype(int),
-        "Sprints anteriores": (ci["sprints_ini"] if "sprints_ini" in ci else pd.Series("", index=ci.index))
+        "Component": ci["componente_ini"], "Status at start": ci["status_ini"],
+        "Sprints carried": pd.to_numeric(ci["num_sprints_ini"], errors="coerce").fillna(1).astype(int),
+        "Previous sprints": (ci["sprints_ini"] if "sprints_ini" in ci else pd.Series("", index=ci.index))
         .map(anteriores),
-        "Bloqueado al inicio": ci["bloqueado_ini"].map({True: "Sí", False: ""}),
-    }).sort_values(["Sprints arrastrado", "Ticket"], ascending=[False, True]).reset_index(drop=True)
+        "Blocked at start": ci["bloqueado_ini"].map({True: "Yes", False: ""}),
+    }).sort_values(["Sprints carried", "Ticket"], ascending=[False, True]).reset_index(drop=True)
 
     summary = {
         "sin_cierre": sin_cierre,
@@ -331,9 +349,9 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
             "carry_in": carry_in}
 
 
-# ------------------------------------------------------------------ histórico
+# ------------------------------------------------------------------ history
 def history(cfg: dict, list_df: pd.DataFrame, loader) -> pd.DataFrame:
-    """Una fila por sprint usando el inicio más antiguo y el cierre más reciente."""
+    """One row per sprint using the oldest start and the latest close snapshot."""
     rows = []
     if list_df is None or list_df.empty:
         return pd.DataFrame()
@@ -344,9 +362,9 @@ def history(cfg: dict, list_df: pd.DataFrame, loader) -> pd.DataFrame:
             continue
         rep = build_report(loader(ini["archivo"].iloc[0]), loader(fin["archivo"].iloc[-1]), cfg)
         s = rep["summary"]
-        row = {"sprint": sprint, "inicio": s["inicio_ts"], "cierre": s["cierre_ts"]}
+        row = {"sprint": sprint, "start": s["inicio_ts"], "end": s["cierre_ts"]}
         row.update({v: s[v] for v in ["committed", "delivered", "engineering_done", "carry_over",
                                       "carry_over_committed", "added", "removed", "blocked"]})
         row.update({f["clave"]: f["valor"] for f in rep["formulas"]})
         rows.append(row)
-    return pd.DataFrame(rows).sort_values("inicio") if rows else pd.DataFrame()
+    return pd.DataFrame(rows).sort_values("start") if rows else pd.DataFrame()
