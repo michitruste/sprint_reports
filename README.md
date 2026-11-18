@@ -70,7 +70,8 @@ The old Spanish names (`inicio`, `cierre`, `intermedio`, `reporte`) still work, 
 The sprint name is detected from the Sprint field (active sprint). To set it yourself: `--sprint "PI34.1"`.
 In the app it is chosen from a **sprint list taken from Jira** (Sprint field of the filter's tickets; the active one is
 preselected). If your JQL uses `{sprint}`, the list cannot be queried and you type the name.
-Names are **normalized** with a pattern (default `PI\s*\d+\.\d+`): `QA - PI34.1 Automation` → `PI34.1`.
+Names are **normalized** with a pattern: `QA - PI34.1 Automation` → `PI34.1`, `PI39 | Sprint 4` → `PI39.4`
+(also `PI 34-1`, `PI-34.1`, `PI39 Sprint 4`). With two capture groups (PI number, sprint number) the result is `PI<n>.<s>`.
 Change it in Settings → General (`sprints.patron` in config.yaml).
 
 **Important:** if your filter uses `sprint in openSprints()`, run the **close snapshot before closing the sprint in Jira**.

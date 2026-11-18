@@ -98,23 +98,36 @@ def build_jql(cfg: dict, sprint: str | None = None) -> str:
     return f"filter = {fid}"
 
 
-PATRON_SPRINT_DEFAULT = r"PI\s*\d+\.\d+"
+# Two capture groups (PI number, sprint number). Accepts "PI34.1", "PI 34-1", "PI-34.1",
+# "PI39 | Sprint 4", "PI39 Sprint 4"... and they all become "PI<n>.<s>".
+PATRON_SPRINT_DEFAULT = r"PI\s*[-_.]?\s*(\d{1,3})\s*(?:[._-]|[|:/-]?\s*Sprint\s*[-_#]?)\s*(\d{1,2})\b"
+# Older defaults saved in config.yaml: replaced by the current default so they also benefit.
+_PATRONES_ANTIGUOS = {r"PI\s*\d+\.\d+"}
 
 
 def normaliza_sprint(nombre, cfg: dict) -> str:
     """Keeps only the part that identifies the sprint (e.g. "QA - PI34.1 Automation" -> "PI34.1").
 
-    The pattern (regex) is set in sprints.patron; if it does not match, the name is used as is.
+    The pattern (regex) is set in sprints.patron. With two capture groups (PI number and sprint
+    number) the result is "PI<n>.<s>" ("PI39 | Sprint 4" -> "PI39.4"); without groups, the matched
+    text is used without spaces. If it does not match, the name is used as is.
     """
     nombre = str(nombre or "").strip()
     patron = (cfg.get("sprints", {}) or {}).get("patron", PATRON_SPRINT_DEFAULT)
+    if patron in _PATRONES_ANTIGUOS:
+        patron = PATRON_SPRINT_DEFAULT
     if not nombre or not patron:
         return nombre
     try:
         m = re.search(patron, nombre, re.IGNORECASE)
     except re.error:
         return nombre
-    return re.sub(r"\s+", "", m.group(0)).upper() if m else nombre
+    if not m:
+        return nombre
+    grupos = [g for g in m.groups() if g]
+    if len(grupos) >= 2 and grupos[0].isdigit() and grupos[1].isdigit():
+        return f"PI{int(grupos[0])}.{int(grupos[1])}"
+    return re.sub(r"\s+", "", m.group(0)).upper()
 
 
 def status_lookup(cfg: dict) -> dict:

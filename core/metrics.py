@@ -12,7 +12,8 @@ Definitions (configurable in config.yaml -> metricas / formulas):
   carry_over_committed only the committed part of carry_over
   blocked              blocked at close;  blocked_start = blocked at start
   total_end            everything present at close
-  carry_in             start tickets that were already in previous sprints
+  carry_in             start tickets that were already in previous sprints (counted by normalized
+                       sprint name, so "QA - PI34.1" and "PI34.1 Automation" are one sprint)
 
 Everything is measured in number of tickets.
 """
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import ast
 import operator as op
+import re
 
 import pandas as pd
 
@@ -64,7 +66,7 @@ DETAIL_COLUMNS = {
     "key": "ticket", "summary": "summary", "issue_type": "issue_type", "componente": "component",
     "assignee": "assignee", "categoria_ini": "category_start", "categoria_fin": "category_end",
     "resultado": "outcome", "en_inicio": "in_start", "en_cierre": "in_end",
-    "bloqueado_fin": "blocked_end", "num_sprints": "num_sprints",
+    "bloqueado_fin": "blocked_end", "num_sprints": "num_sprints", "sprints_carried": "sprints_carried",
 }
 
 
@@ -119,6 +121,44 @@ def _filtra(df: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     return df[~df["issue_type"].str.lower().isin(excl)].copy()
 
 
+def _pi_orden(nombre: str):
+    """(PI, sprint) of a normalized name like "PI34.1", or None if it does not have that shape."""
+    m = re.fullmatch(r"PI(\d+)\.(\d+)", str(nombre))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def sprints_previos(txt, actual: str, cfg: dict) -> list[str]:
+    """Distinct previous sprints of a ticket (normalized names), without the current sprint.
+
+    `txt` is the snapshot "sprints" column ("QA - PI34.1; PI34.1 Automation"). Several Jira
+    sprints with the same normalized name count once. Sprints later than the current one
+    (when both look like PI<n>.<s>) are not previous and are skipped.
+    """
+    orden_actual = _pi_orden(actual)
+    vistos = []
+    for x in str(txt or "").split(";"):
+        n = normaliza_sprint(x, cfg)
+        if not n or n == actual or n in vistos:
+            continue
+        orden = _pi_orden(n)
+        if orden_actual and orden and orden > orden_actual:
+            continue
+        vistos.append(n)
+    return vistos
+
+
+def _num_previos(d: pd.DataFrame, sufijo: str, actual: str, cfg: dict) -> pd.Series:
+    """Number of previous sprints per ticket for the start ("ini") or close ("fin") snapshot."""
+    col = f"sprints_{sufijo}"
+    if col in d:
+        return d[col].map(lambda t: len(sprints_previos(t, actual, cfg))).astype(int)
+    # very old snapshots without the "sprints" column: raw Jira count minus the current sprint
+    if f"num_sprints_{sufijo}" not in d:
+        return pd.Series(0, index=d.index)
+    num = pd.to_numeric(d[f"num_sprints_{sufijo}"], errors="coerce")
+    return (num.fillna(1) - 1).clip(lower=0).astype(int)
+
+
 def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     """Joins start and close per ticket and sets every flag."""
     m = cfg.get("metricas", {})
@@ -159,7 +199,12 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     d["f_blocked"] = d["en_cierre"] & d["bloqueado_fin"]
     d["f_blocked_start"] = d["en_inicio"] & d["bloqueado_ini"]
     d["f_total_end"] = d["en_cierre"]
-    d["f_carry_in"] = d["en_inicio"] & (pd.to_numeric(d["num_sprints_ini"], errors="coerce").fillna(0) > 1)
+    # previous sprints counted by normalized name: "QA - PI34.1" and "PI34.1 Automation" are one sprint
+    actual = normaliza_sprint(start["sprint"].iloc[0], cfg) if "sprint" in start and len(start) else ""
+    d["previos_ini"] = _num_previos(d, "ini", actual, cfg)
+    d["previos_fin"] = _num_previos(d, "fin", actual, cfg)
+    d["sprints_carried"] = 1 + d["previos_fin"].where(d["en_cierre"], d["previos_ini"])
+    d["f_carry_in"] = d["en_inicio"] & (d["previos_ini"] > 0)
 
     def resultado(r):
         if r["f_removed"]:
@@ -308,7 +353,7 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         "Ticket": co["key"], "Summary": co["summary"], "Type": co["issue_type"],
         "Component": co["componente"], "Status": co["status"], "Category": co["categoria_fin"],
         "Reason": co["motivo"], "Origin": co["origen"], "Owner": co["assignee"],
-        "Sprints carried": pd.to_numeric(co["num_sprints"], errors="coerce").fillna(1).astype(int),
+        "Sprints carried": co["sprints_carried"].astype(int),
     }).sort_values(["Sprints carried", "Ticket"], ascending=[False, True]).reset_index(drop=True)
     if sin_cierre:
         carry = carry.iloc[0:0]
@@ -317,18 +362,13 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
 
     # --- carried-in: committed tickets that were already in previous sprints
     def anteriores(txt):
-        vistos = []
-        for x in str(txt or "").split(";"):
-            n = normaliza_sprint(x, cfg)
-            if n and n != sprint_actual and n not in vistos:
-                vistos.append(n)
-        return " → ".join(vistos)
+        return " → ".join(sprints_previos(txt, sprint_actual, cfg))
     ci = d[d["f_carry_in"]]
     carry_in = pd.DataFrame({
         "Ticket": ci["key"], "Summary": ci["summary"], "Assignee": ci["assignee_ini"].fillna(""),
         "Reporter": ci["reporter_ini"].fillna("") if "reporter_ini" in ci else "",
         "Component": ci["componente_ini"], "Status at start": ci["status_ini"],
-        "Sprints carried": pd.to_numeric(ci["num_sprints_ini"], errors="coerce").fillna(1).astype(int),
+        "Sprints carried": (1 + ci["previos_ini"]).astype(int),
         "Previous sprints": (ci["sprints_ini"] if "sprints_ini" in ci else pd.Series("", index=ci.index))
         .map(anteriores),
         "Blocked at start": ci["bloqueado_ini"].map({True: "Yes", False: ""}),

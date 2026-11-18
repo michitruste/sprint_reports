@@ -825,7 +825,8 @@ def pagina_config():
         sp = c.setdefault("sprints", {})
         patron = st.text_input("Sprint name pattern (regex)", sp.get("patron", PATRON_SPRINT_DEFAULT),
                                help="Extracts the clean name from the Jira Sprint field, e.g. 'QA - PI34.1 Automation' "
-                                    "→ 'PI34.1'. Empty = use the full Jira name.")
+                                    "→ 'PI34.1', 'PI39 | Sprint 4' → 'PI39.4'. With two capture groups "
+                                    "(PI number, sprint number) the result is PI<n>.<s>. Empty = use the full Jira name.")
         prueba = st.text_input("Test with a Jira name", placeholder="QA - PI34.1 Automation")
         if prueba:
             st.caption(f"→ **{normaliza_sprint(prueba, {'sprints': {'patron': patron}})}**")

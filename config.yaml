@@ -118,8 +118,10 @@ formulas:
   formato: pct
 sprints:
   # Regex that extracts the "clean" sprint name from the Jira Sprint field
-  # (e.g. "QA - PI34.1 Automation" -> "PI34.1"). If it does not match, the full name is used.
-  patron: 'PI\s*\d+\.\d+'
+  # (e.g. "QA - PI34.1 Automation" -> "PI34.1", "PI39 | Sprint 4" -> "PI39.4").
+  # With two capture groups (PI number, sprint number) the result is PI<n>.<s>.
+  # If it does not match, the full name is used.
+  patron: 'PI\s*[-_.]?\s*(\d{1,3})\s*(?:[._-]|[|:/-]?\s*Sprint\s*[-_#]?)\s*(\d{1,2})\b'
 horario:
   inicio: Tuesday 09:00
   cierre: Tuesday 17:30
