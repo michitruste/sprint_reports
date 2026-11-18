@@ -19,8 +19,10 @@ from core.config import (build_jql, load_config, load_env, normaliza_sprint, par
 from core.export import export_powerbi, to_excel, to_html
 from core.metrics import (GRP_ADDED, GRP_COMMITTED, SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
+from core.reconstruct import reconstruir, sprints_reconstruibles
 from core.snapshots import (extract, client_from_env, list_snapshots, load_notes, load_snapshot,
-                            normalize, save_notes, sprints_en_filtro, NOTAS_COLS, TIPO_LABEL)
+                            normalize, opciones_sprint, save_notes, sprints_en_filtro, FUENTE_CHANGELOG,
+                            NOTAS_COLS, TIPO_LABEL)
 
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 
@@ -177,18 +179,21 @@ def pagina_reporte():
     sprints = list(lst.sort_values("fecha", ascending=False)["sprint"].drop_duplicates())
     sprint = st.sidebar.selectbox("Sprint", sprints)
     g = lst[lst["sprint"] == sprint]
-    ini_opts = g[g["tipo"] == "inicio"].sort_values("fecha")
+    ini_opts, fin_opts = opciones_sprint(g)  # real snapshots first, then rebuilt from the Jira history
     if ini_opts.empty:
         st.warning("This sprint has no **start** snapshot; the oldest available one is used as the commitment.")
         ini_opts = g.sort_values("fecha")
-    fin_opts = g[g["tipo"].isin(["cierre", "intermedio"])].sort_values(["fecha"], ascending=False)
-    fin_opts = pd.concat([fin_opts[fin_opts["tipo"] == "cierre"], fin_opts[fin_opts["tipo"] != "cierre"]])
-    label = lambda r: f"{tipo_txt(r['tipo'])} · {r['fecha']} ({r['tickets']} tickets)"
+    label = lambda r: (f"{tipo_txt(r['tipo'])} · {r['fecha']} ({r['tickets']} tickets)"
+                       + (" · from Jira history" if r.get("fuente") == FUENTE_CHANGELOG else ""))
     ini_lbl = {label(r): r["archivo"] for _, r in ini_opts.iterrows()}
     fin_lbl = {label(r): r["archivo"] for _, r in fin_opts.iterrows()}
     fin_lbl["— no close (start only) —"] = None
     sel_ini = st.sidebar.selectbox("Start snapshot", list(ini_lbl))
     sel_fin = st.sidebar.selectbox("Close snapshot", list(fin_lbl))
+
+    if any(p and str(p).endswith("_changelog.csv") for p in (ini_lbl[sel_ini], fin_lbl[sel_fin])):
+        st.sidebar.caption("ⓘ *from Jira history* = rebuilt from the changelog at the sprint's start/completion "
+                           "date in Jira (Extraction → Rebuild from Jira history).")
 
     start = load_snapshot(ini_lbl[sel_ini])
     end = load_snapshot(fin_lbl[sel_fin]) if fin_lbl[sel_fin] else None
@@ -479,6 +484,11 @@ def _sprints_jira(cfg_yaml: str) -> list[dict]:
     return sprints_en_filtro(yaml.safe_load(cfg_yaml))
 
 
+@st.cache_data(ttl=600, show_spinner="Looking up the sprints of the team's boards…")
+def _sprints_reconstruibles(cfg_yaml: str) -> list[dict]:
+    return sprints_reconstruibles(yaml.safe_load(cfg_yaml))
+
+
 def selector_sprint() -> str | None:
     """Sprint list taken from Jira (Sprint field of the filter's tickets). None = detect the active one."""
     AUTO, OTRO = "🔎 Detect the active sprint automatically", "✏️ Type another name…"
@@ -554,13 +564,47 @@ def pagina_extraccion():
                 stt.update(label="Extraction error", state="error")
                 st.exception(e)
 
+    st.subheader("Rebuild from Jira history")
+    st.caption("For sprints without snapshots taken on time: the start and close are rebuilt from each ticket's "
+               "changelog (Sprint field, status, assignee, Flagged and labels) at the date the sprint was started "
+               "and completed in Jira. Real snapshots are preferred whenever they exist. Takes about one Jira "
+               "call per ticket.")
+    if env_ok():
+        try:
+            reconstruibles = _sprints_reconstruibles(yaml.safe_dump(cfg, allow_unicode=True))
+        except Exception as e:
+            reconstruibles = []
+            st.caption(f"⚠️ Could not load the sprints of the team's boards: {e}")
+        if reconstruibles:
+            fmt = lambda t: t.strftime("%Y-%m-%d") if t is not None else "…"
+            opts_r = {f"{s['name']} · {fmt(s['start'])} → {fmt(s['complete'])}"
+                      + (" · active (start only)" if s["state"] == "active" else ""): s["name"]
+                      for s in reconstruibles}
+            elegidos = st.multiselect("Sprints to rebuild", list(opts_r), key="rebuild_sel")
+            if st.button("🧩 Rebuild", disabled=not elegidos):
+                with st.status("Rebuilding from the Jira history...", expanded=True) as stt:
+                    try:
+                        for e in elegidos:
+                            st.write(f"**{opts_r[e]}**")
+                            reconstruir(cfg, opts_r[e], log=st.write)
+                        export_powerbi(cfg)
+                        stt.update(label=f"Done: {len(elegidos)} sprint(s) rebuilt", state="complete")
+                    except Exception as ex:
+                        stt.update(label="Rebuild error", state="error")
+                        st.exception(ex)
+            if st.button("🔄 Refresh board sprints", key="refrescar_reconstruibles"):
+                _sprints_reconstruibles.clear()
+                st.rerun()
+    else:
+        st.caption("Missing credentials. Go to ⚙️ Settings → Connection.")
+
     st.subheader("Saved snapshots")
     lst = list_snapshots(cfg)
     if lst.empty:
         st.caption("None yet.")
     else:
         vista = lst.drop(columns="archivo").assign(tipo=lst["tipo"].map(tipo_txt)) \
-                   .rename(columns={"tipo": "type", "fecha": "date"})
+                   .rename(columns={"tipo": "type", "fecha": "date", "fuente": "source"})
         st.dataframe(vista, hide_index=True, use_container_width=True)
         with st.expander("🗑️ Delete a snapshot"):
             opts = {f"{r['sprint']} · {tipo_txt(r['tipo'])} · {r['fecha']}": r["archivo"] for _, r in lst.iterrows()}

@@ -64,6 +64,7 @@ python extract.py start     # Tuesday 9:00
 python extract.py close     # next Tuesday 17:30
 python extract.py mid       # any time mid-sprint
 python extract.py report    # only regenerates Power BI + HTML
+python extract.py rebuild --sprint PI39.4   # rebuilds start/close from the Jira history (see below)
 ```
 The old Spanish names (`inicio`, `cierre`, `intermedio`, `reporte`) still work, so existing scheduled tasks keep running.
 
@@ -79,6 +80,43 @@ Robust alternative: JQL `project = QA AND sprint = "{sprint}"` and pass `--sprin
 
 If only a start snapshot exists, the report shows the commitment and marks Delivered, carry over and Say/Do as
 "calculated at close" instead of showing everything as carry over.
+
+**Carry-in and the Sprint history:** when a ticket is moved by hand from an active sprint to another one, Jira
+removes the first sprint from its Sprint field. That is why every extraction also reads each ticket's Sprint
+history (changelog) and adds the sprints the ticket was in while they were active, so it still counts as
+carry-in. It costs one extra Jira call per ticket; turn it off with `reconstruccion.carry_in_con_historial: false`
+(then only the Sprint field is used). If the boards' sprints cannot be read, the extraction carries on with the field.
+
+### Rebuild a sprint from the Jira history
+
+For sprints that have no snapshot taken on time (or to check them), the start and close can be rebuilt
+from each ticket's changelog. From the app (⬇️ Extraction → *Rebuild from Jira history*) or:
+```bash
+python extract.py rebuild --sprint PI39.4
+python extract.py rebuild --sprint PI39.3,PI39.4
+```
+How it works:
+1. **Sprints and dates:** reads every sprint of the team's boards (detected from the Sprint field of the
+   filter, or `reconstruccion.boards`) with its `startDate` and `completeDate`. All Jira sprints with the
+   same normalized name (`QA - PI39 | Sprint 4`, `PI39.4 Automation`) are one sprint.
+2. **Periods per ticket:** replays the changes of the Sprint field by sprint ID, so a ticket moved by hand
+   from one sprint to another keeps the first one (Jira removes it from the field, not from the history).
+3. **Start / close:** a ticket enters the start if it was in the sprint when it was started
+   (+ `margen_inicio_min`) and the close if it was still in it when it was completed. Committed, added,
+   removed and carry over then come out as usual.
+4. **State at each date:** status, assignee, Flagged and labels are the last change before that date.
+   Blocked since and the last comment are also taken up to that date.
+
+Notes:
+- Tickets come from `sprint in (<ids>)` plus those Jira's sprint report lists as removed (internal endpoint;
+  if it is not available, removed tickets are only found if they still have the sprint in their history).
+  `reconstruccion.jql_alcance` adds a JQL restriction (e.g. `component = Automation`).
+- Summary, type and component are the current ones. About one Jira call per ticket.
+- Rebuilt files end in `_changelog.csv` and show as *from Jira history*. Snapshots taken on time are
+  preferred whenever they exist; rebuilding again replaces the previous rebuild. An active sprint only gets
+  its start rebuilt.
+- Carry-in also uses the history: a previous sprint counts only if the ticket was in it while it was active
+  (being planned into it and moved out before it started does not count).
 
 ### Schedule it automatically
 - **Windows:** `powershell -ExecutionPolicy Bypass -File scripts\schedule_windows.ps1`
@@ -100,12 +138,12 @@ Every extraction regenerates `data/powerbi/`:
 
 | File | Content |
 |---|---|
-| `sprint_summary.csv` | 1 row per sprint with every metric and formula (trends) |
+| `sprint_summary.csv` | 1 row per sprint with every metric and formula (trends); `start_source`/`end_source` = snapshot or changelog |
 | `ticket_detail.csv` | Every ticket of the sprint: category at start/close and outcome |
 | `blockers.csv` | Blockers at the close of each sprint |
 | `carry_over.csv` | Carry over of each sprint with its reason |
 | `carried_in.csv` | Committed tickets that came from previous sprints |
-| `snapshots.csv` | All raw snapshots stacked |
+| `snapshots.csv` | All raw snapshots stacked (`snapshot_source` = snapshot or changelog) |
 
 In Power BI: *Get data → Text/CSV* (or *Folder*) pointing to that path, then *Refresh*.
 If the folder is on OneDrive/SharePoint, the Power BI Service can refresh by itself.
@@ -147,7 +185,7 @@ extract.py           command-line / scheduled extraction
 config.yaml          settings (editable from the app)
 .env                 credentials (create it from .env.example)
 .streamlit/          Streamlit settings: no Deploy button and no usage statistics
-core/                jira_client, snapshots, metrics, export, demo
+core/                jira_client, snapshots, reconstruct, metrics, export, demo
 scripts/             install and run, scheduling on Windows/cron
 data/                snapshots, powerbi, reports, logs (created automatically)
 ```

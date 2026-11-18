@@ -122,6 +122,17 @@ sprints:
   # With two capture groups (PI number, sprint number) the result is PI<n>.<s>.
   # If it does not match, the full name is used.
   patron: 'PI\s*[-_.]?\s*(\d{1,3})\s*(?:[._-]|[|:/-]?\s*Sprint\s*[-_#]?)\s*(\d{1,2})\b'
+reconstruccion:
+  # Rebuild start/close snapshots from the Jira history (Extraction page or `extract.py rebuild`).
+  # Board IDs whose sprints are read. Empty = detected from the Sprint field of the filter's tickets.
+  boards: []
+  # Optional extra JQL that limits the tickets (e.g. component = Automation). Empty = every ticket of the sprint.
+  jql_alcance: ''
+  # Tickets added up to N minutes after the sprint was started still count as committed.
+  margen_inicio_min: 0
+  # Normal extraction: read each ticket's Sprint history so carry-in also counts sprints that Jira
+  # removed from the field (ticket moved by hand). One extra Jira call per ticket. false = field only.
+  carry_in_con_historial: true
 horario:
   inicio: Tuesday 09:00
   cierre: Tuesday 17:30

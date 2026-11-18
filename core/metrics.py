@@ -26,6 +26,7 @@ import re
 import pandas as pd
 
 from .config import normaliza_sprint
+from .snapshots import opciones_sprint
 
 VARIABLES = ["committed", "delivered", "engineering_done", "carry_over", "carry_over_committed",
              "added", "added_delivered", "removed", "blocked", "blocked_start", "total_end", "carry_in"]
@@ -396,13 +397,15 @@ def history(cfg: dict, list_df: pd.DataFrame, loader) -> pd.DataFrame:
     if list_df is None or list_df.empty:
         return pd.DataFrame()
     for sprint, g in list_df.groupby("sprint"):
-        ini = g[g["tipo"] == "inicio"].sort_values("fecha")
-        fin = g[g["tipo"] == "cierre"].sort_values("fecha")
+        ini, fin = opciones_sprint(g)
+        fin = fin[fin["tipo"] == "cierre"]
         if ini.empty or fin.empty:
             continue
-        rep = build_report(loader(ini["archivo"].iloc[0]), loader(fin["archivo"].iloc[-1]), cfg)
+        rep = build_report(loader(ini["archivo"].iloc[0]), loader(fin["archivo"].iloc[0]), cfg)
         s = rep["summary"]
-        row = {"sprint": sprint, "start": s["inicio_ts"], "end": s["cierre_ts"]}
+        row = {"sprint": sprint, "start": s["inicio_ts"], "end": s["cierre_ts"],
+               "start_source": ini["fuente"].iloc[0] if "fuente" in ini else "snapshot",
+               "end_source": fin["fuente"].iloc[0] if "fuente" in fin else "snapshot"}
         row.update({v: s[v] for v in ["committed", "delivered", "engineering_done", "carry_over",
                                       "carry_over_committed", "added", "removed", "blocked"]})
         row.update({f["clave"]: f["valor"] for f in rep["formulas"]})

@@ -144,12 +144,46 @@ class JiraClient:
                          params={"expand": "changelog", "fields": "status"})
         return (data.get("changelog") or {}).get("histories", [])
 
+    # ------------------------------------------------------------ sprints
+    def sprint(self, sprint_id) -> dict:
+        """One sprint {id, name, state, startDate, endDate, completeDate, originBoardId}."""
+        return self._req("GET", f"/rest/agile/1.0/sprint/{sprint_id}")
+
+    def board_sprints(self, board_id) -> list[dict]:
+        """Every sprint of a board (closed, active and future)."""
+        out, start = [], 0
+        while True:
+            data = self._req("GET", f"/rest/agile/1.0/board/{board_id}/sprint",
+                             params={"startAt": start, "maxResults": 50})
+            vals = data.get("values", [])
+            out.extend(vals)
+            start += len(vals)
+            if data.get("isLast", True) or not vals:
+                break
+        return out
+
+    def sprint_removed_keys(self, board_id, sprint_id) -> list[str]:
+        """Tickets removed from a sprint while it was active, from Jira's own sprint report.
+
+        It is an internal Jira endpoint (the one behind Reports → Sprint report): if it fails,
+        callers must carry on without it.
+        """
+        data = self._req("GET", "/rest/greenhopper/1.0/rapid/charts/sprintreport",
+                         params={"rapidViewId": board_id, "sprintId": sprint_id})
+        return [i.get("key") for i in (data.get("contents") or {}).get("puntedIssues", []) if i.get("key")]
+
+    def statuses(self) -> list[dict]:
+        return self._req("GET", "/rest/api/2/status")
+
     # ------------------------------------------------------------ comments
-    def last_comment(self, key: str) -> dict | None:
-        """Latest comment of the ticket {created, author, body}, or None if it has none."""
+    def comments(self, key: str) -> list[dict]:
         data = self._req("GET", f"/rest/api/2/issue/{key}/comment",
                          params={"orderBy": "-created", "maxResults": 100})
-        comentarios = data.get("comments", [])
+        return data.get("comments", [])
+
+    def last_comment(self, key: str) -> dict | None:
+        """Latest comment of the ticket {created, author, body}, or None if it has none."""
+        comentarios = self.comments(key)
         if not comentarios:
             return None
         # picked by date in case the instance ignores orderBy

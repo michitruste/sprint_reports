@@ -10,7 +10,7 @@ import pandas as pd
 from .config import data_dir, normaliza_sprint
 from .metrics import (GRP_COMMITTED, GRP_ADDED, SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO,
                       SEGMENTOS, build_report, detail_table, format_value, history)
-from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot
+from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, opciones_sprint
 
 # Raw snapshot columns (internal names) -> English names for Power BI
 SNAPSHOT_COLUMNS = {
@@ -46,19 +46,19 @@ def export_powerbi(cfg: dict) -> list[str]:
     for viejo in LEGACY_FILES:
         (out / viejo).unlink(missing_ok=True)
 
-    todos = pd.concat([load_snapshot(p) for p in lst["archivo"]], ignore_index=True)
+    # snapshot_source: "snapshot" (taken on time) or "changelog" (rebuilt from the Jira history)
+    todos = pd.concat([load_snapshot(p).assign(snapshot_source=f) for p, f in zip(lst["archivo"], lst["fuente"])],
+                      ignore_index=True)
     todos["sprint"] = todos["sprint"].map(lambda x: normaliza_sprint(x, cfg))
     todos["snapshot_tipo"] = todos["snapshot_tipo"].map(lambda x: TIPO_LABEL.get(x, x))
     todos.rename(columns=SNAPSHOT_COLUMNS).to_csv(out / "snapshots.csv", index=False, encoding="utf-8-sig")
 
     detalles, blockers, carry, carry_in = [], [], [], []
     for sprint, g in lst.groupby("sprint"):
-        ini = g[g["tipo"] == "inicio"].sort_values("fecha")
-        fin = g[g["tipo"].isin(["cierre", "intermedio"])].sort_values(["tipo", "fecha"])
+        ini, fin = opciones_sprint(g)  # real snapshots first, then rebuilt from the Jira history
         if ini.empty:
             continue
-        cierre = g[g["tipo"] == "cierre"].sort_values("fecha")
-        end_path = cierre["archivo"].iloc[-1] if len(cierre) else (fin["archivo"].iloc[-1] if len(fin) else None)
+        end_path = fin["archivo"].iloc[0] if len(fin) else None
         rep = build_report(load_snapshot(ini["archivo"].iloc[0]),
                            load_snapshot(end_path) if end_path else None, cfg, notes)
         det = detail_table(rep["detalle"])

@@ -104,6 +104,22 @@ def componente_de(row_components: list[str], labels: list[str], field_val: str, 
 
 
 # ------------------------------------------------------------- normalization
+def categoria_de(status: str, cat_jira: str, lookup: dict) -> str:
+    """Report category of a status; unmapped statuses fall back to Jira's statusCategory."""
+    categoria = lookup.get(str(status).lower())
+    if categoria:
+        return categoria
+    return {"new": "To Do", "indeterminate": "In Progress", "done": "Done"}.get(str(cat_jira).lower(), "In Progress")
+
+
+def es_bloqueado(categoria: str, flagged: str, labels: list[str], bloqueo: dict, blocked_labels: set) -> bool:
+    return bool(
+        (bloqueo.get("por_estado", True) and categoria == "Blocked")
+        or (bloqueo.get("por_flag", True) and bool(flagged))
+        or (blocked_labels & {str(l).lower() for l in labels})
+    )
+
+
 def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFrame:
     f = cfg.get("campos", {})
     lookup = status_lookup(cfg)
@@ -114,10 +130,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
         fl = it.get("fields", {})
         status = _val(fl.get("status"))
         cat_jira = str(((fl.get("status") or {}).get("statusCategory") or {}).get("key", ""))
-        categoria = lookup.get(status.lower())
-        if not categoria:  # unmapped status -> use statusCategory
-            categoria = {"new": "To Do", "indeterminate": "In Progress",
-                         "done": "Done"}.get(cat_jira.lower(), "In Progress")
+        categoria = categoria_de(status, cat_jira, lookup)
         comps = [c.get("name", "") for c in fl.get("components") or []]
         labels = [str(x) for x in fl.get("labels") or []]
         sprints = parse_sprints(fl.get(f.get("sprint"))) if f.get("sprint") else []
@@ -125,11 +138,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
         comp_field = _val(fl.get(cfg.get("componentes", {}).get("campo"))) \
             if cfg.get("componentes", {}).get("fuente") == "campo" else ""
 
-        bloqueado = (
-            (bloqueo.get("por_estado", True) and categoria == "Blocked")
-            or (bloqueo.get("por_flag", True) and bool(flagged))
-            or bool(blocked_labels & {l.lower() for l in labels})
-        )
+        bloqueado = es_bloqueado(categoria, flagged, labels, bloqueo, blocked_labels)
         rows.append({
             "key": it.get("key"),
             "summary": _val(fl.get("summary")),
@@ -258,11 +267,25 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
     df = normalize(issues, cfg, ts)
     log(f"{len(df)} tickets normalized.")
 
+    if not sprint:
+        nombres = [normaliza_sprint(s, cfg) for s in df["sprint_actual"] if s]
+        sprint = Counter(nombres).most_common(1)[0][0] if nombres else f"Sprint_{ts:%Y%m%d}"
+        log(f"Detected sprint: {sprint}")
+    sprint = normaliza_sprint(sprint, cfg)  # "QA - PI34.1 Automation" -> "PI34.1"
+
+    # previous sprints from the changelog: a ticket moved by hand keeps the sprint Jira removed
+    # from its field (carry-in). Optional because it costs one Jira call per ticket.
+    historiales = {}
+    if (cfg.get("reconstruccion", {}) or {}).get("carry_in_con_historial", True):
+        from .reconstruct import sprints_desde_historial  # here: reconstruct imports this module
+        historiales = sprints_desde_historial(cfg, client, issues, df, sprint, ts, log)
+
     # blocked-since date from the changelog (blocked tickets only)
     for idx in df.index[df["bloqueado"]]:
         key = df.at[idx, "key"]
         try:
-            since = _blocked_since(client.changelog(key), cfg)
+            hist = historiales[key] if key in historiales else client.changelog(key)
+            since = _blocked_since(hist, cfg)
         except Exception as e:  # one changelog must not stop everything
             log(f"  warning: could not read the changelog of {key}: {e}")
             since = ""
@@ -281,11 +304,6 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
             df.at[idx, "fecha_ultimo_comentario"] = str(com["created"])[:19].replace("T", " ")
     df = add_days_blocked(df, ts)
 
-    if not sprint:
-        nombres = [normaliza_sprint(s, cfg) for s in df["sprint_actual"] if s]
-        sprint = Counter(nombres).most_common(1)[0][0] if nombres else f"Sprint_{ts:%Y%m%d}"
-        log(f"Detected sprint: {sprint}")
-    sprint = normaliza_sprint(sprint, cfg)  # "QA - PI34.1 Automation" -> "PI34.1"
     path = save_snapshot(df, cfg, sprint, tipo, ts)
     log(f"Snapshot saved to {path}")
     return df, path
@@ -305,14 +323,24 @@ def snapshots_dir(cfg: dict) -> Path:
     return d
 
 
-def save_snapshot(df: pd.DataFrame, cfg: dict, sprint: str, tipo: str, ts: datetime) -> Path:
+# Snapshots rebuilt from the Jira history end in this suffix: <tipo>_<date>_changelog.csv
+SUFIJO_CHANGELOG = "_changelog"
+FUENTE_SNAPSHOT, FUENTE_CHANGELOG = "snapshot", "changelog"
+
+
+def save_snapshot(df: pd.DataFrame, cfg: dict, sprint: str, tipo: str, ts: datetime,
+                  fuente: str = FUENTE_SNAPSHOT) -> Path:
     df = df.copy()
     df.insert(0, "snapshot_ts", ts.strftime("%Y-%m-%d %H:%M:%S"))
     df.insert(0, "snapshot_tipo", tipo)
     df.insert(0, "sprint", sprint)
     folder = snapshots_dir(cfg) / slug(sprint)
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{tipo}_{ts:%Y%m%d-%H%M%S}.csv"
+    sufijo = SUFIJO_CHANGELOG if fuente == FUENTE_CHANGELOG else ""
+    if sufijo:  # a rebuild replaces the previous rebuild of the same sprint and type
+        for viejo in folder.glob(f"{tipo}_*{sufijo}.csv"):
+            viejo.unlink()
+    path = folder / f"{tipo}_{ts:%Y%m%d-%H%M%S}{sufijo}.csv"
     df.to_csv(path, index=False, encoding="utf-8-sig")
     return path
 
@@ -329,9 +357,27 @@ def list_snapshots(cfg: dict) -> pd.DataFrame:
         tipo = p.stem.split("_")[0]
         n = sum(1 for _ in open(p, encoding="utf-8-sig")) - 1
         # normalized: old snapshots with the long name are grouped with new ones of the same sprint
-        rows.append({"sprint": normaliza_sprint(sprint, cfg), "tipo": tipo, "fecha": ts, "tickets": n, "archivo": str(p)})
-    df = pd.DataFrame(rows, columns=["sprint", "tipo", "fecha", "tickets", "archivo"])
+        fuente = FUENTE_CHANGELOG if p.stem.endswith(SUFIJO_CHANGELOG) else FUENTE_SNAPSHOT
+        rows.append({"sprint": normaliza_sprint(sprint, cfg), "tipo": tipo, "fecha": ts, "tickets": n,
+                     "fuente": fuente, "archivo": str(p)})
+    df = pd.DataFrame(rows, columns=["sprint", "tipo", "fecha", "tickets", "fuente", "archivo"])
     return df.sort_values(["fecha"], ascending=False) if len(df) else df
+
+
+def opciones_sprint(g: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Start and close/mid options of ONE sprint (rows of list_snapshots), best option first.
+
+    Start: real snapshots before rebuilt ones, oldest first.
+    Close: real close, then rebuilt close, then real mid-sprint (latest first in each group).
+    """
+    if g.empty:
+        return g, g
+    rebuilt = g["fuente"].eq(FUENTE_CHANGELOG) if "fuente" in g else pd.Series(False, index=g.index)
+    ini = g[g["tipo"] == "inicio"].assign(_r=rebuilt).sort_values(["_r", "fecha"]).drop(columns="_r")
+    fin = g[g["tipo"].isin(["cierre", "intermedio"])].assign(_r=rebuilt)
+    rango = (fin["tipo"] != "cierre") * 2 + fin["_r"].astype(int)  # 0 real close, 1 rebuilt, 2+ mid
+    fin = fin.assign(_k=rango, _f=fin["fecha"]).sort_values(["_k", "_f"], ascending=[True, False])
+    return ini, fin.drop(columns=["_r", "_k", "_f"])
 
 
 def load_snapshot(path: str | Path) -> pd.DataFrame:
