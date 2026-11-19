@@ -236,7 +236,7 @@ def sprints_en_filtro(cfg: dict, client: JiraClient | None = None) -> list[dict]
     """
     campo = cfg.get("campos", {}).get("sprint")
     if not campo:
-        raise ValueError("Set the Sprint field ID in ⚙️ Settings → Fields.")
+        raise ValueError("Set the Sprint field ID in Settings → Fields.")
     jql = build_jql(cfg)
     client = client or client_from_env(cfg)
     issues = client.search(jql, [campo], int(cfg.get("jira", {}).get("page_size", 100)))

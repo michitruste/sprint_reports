@@ -9,3 +9,9 @@ gatherUsageStats = false
 # Minimal top bar: hides the "Deploy" button and the developer options
 # (and Streamlit's help/report links in the menu).
 toolbarMode = "minimal"
+
+# Always dark, with a blue accent for primary buttons, selected tabs/radios,
+# multiselect chips, etc. (same blue as the charts) instead of Streamlit's red.
+[theme]
+base = "dark"
+primaryColor = "#2a78d6"

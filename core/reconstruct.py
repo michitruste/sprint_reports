@@ -181,7 +181,7 @@ def boards_del_filtro(cfg: dict, client: JiraClient) -> list[str]:
         return fijos
     campo = cfg.get("campos", {}).get("sprint")
     if not campo:
-        raise ValueError("Set the Sprint field ID in ⚙️ Settings → Fields.")
+        raise ValueError("Set the Sprint field ID in Settings → Fields.")
     try:
         jql = build_jql(cfg)
     except ValueError as e:
@@ -437,7 +437,7 @@ def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=pr
     rc = cfg.get("reconstruccion", {}) or {}
     campo = cfg.get("campos", {}).get("sprint")
     if not campo:
-        raise ValueError("Set the Sprint field ID in ⚙️ Settings → Fields.")
+        raise ValueError("Set the Sprint field ID in Settings → Fields.")
     sprint = normaliza_sprint(sprint, cfg)
     margen = pd.Timedelta(minutes=int(rc.get("margen_inicio_min", 0) or 0))
 

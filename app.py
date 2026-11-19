@@ -28,7 +28,7 @@ from core.snapshots import (extract, client_from_env, list_snapshots, load_notes
 
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 
-st.set_page_config(page_title="Sprint Report", page_icon="📊", layout="wide")
+st.set_page_config(page_title="Sprint Report", page_icon=str(BASE_DIR / "assets" / "icon.png"), layout="wide")
 cfg = load_config()
 env = load_env()
 
@@ -39,7 +39,7 @@ div[data-testid="stMetricValue"]{font-size:1.7rem}
 
 # ------------------------------------------------------------ password
 if env.get("APP_PASSWORD") and not st.session_state.get("auth_ok"):
-    st.title("📊 Sprint Report")
+    st.title(":material/bar_chart: Sprint Report")
     pw = st.text_input("Password", type="password")
     if st.button("Sign in", type="primary"):
         if pw == env["APP_PASSWORD"]:
@@ -148,29 +148,30 @@ def env_ok() -> bool:
     return bool(env.get("JIRA_URL") and env.get("JIRA_TOKEN"))
 
 
-def guardar(c: dict, msg="Settings saved ✔"):
+def guardar(c: dict, msg="Settings saved"):
     save_config(c)
-    st.success(msg)
+    st.success(msg, icon=":material/check:")
 
 
 # ------------------------------------------------------------------ sidebar
-st.sidebar.title(f"📊 {cfg.get('app', {}).get('titulo', 'Sprint Report')}")
+st.sidebar.title(f":material/bar_chart: {cfg.get('app', {}).get('titulo', 'Sprint Report')}")
 st.sidebar.caption(cfg.get("app", {}).get("equipo", ""))
-seccion = st.sidebar.radio("Section", ["📊 Report", "⬇️ Extraction", "⚙️ Settings", "❓ Help"],
+seccion = st.sidebar.radio("Section", [":material/bar_chart: Report", ":material/cloud_download: Extraction", ":material/settings: Settings", ":material/help: Help"],
                            label_visibility="collapsed")
 st.sidebar.divider()
-st.sidebar.caption(("🟢 Credentials configured" if env_ok() else "🔴 Missing credentials")
+st.sidebar.caption((":green[:material/check_circle:] Credentials configured" if env_ok()
+                    else ":red[:material/error:] Missing credentials")
                    + f" · Jira {cfg.get('jira', {}).get('tipo', 'cloud')}")
 
 
 # ========================================================================
-#  📊 REPORT
+#  REPORT
 # ========================================================================
 def pagina_reporte():
     lst = list_snapshots(cfg)
     if lst.empty:
         st.title("Sprint Report")
-        st.info("No snapshots yet. Go to **⬇️ Extraction** to pull the first one from Jira, "
+        st.info("No snapshots yet. Go to **:material/cloud_download: Extraction** to pull the first one from Jira, "
                 "or generate sample data to see what the report looks like.")
         if st.button("Generate demo data"):
             demo.generate(cfg)
@@ -217,23 +218,23 @@ def pagina_reporte():
     if sin_cierre:
         c1.caption(f"Start: {s['inicio_ts']} · Unit: tickets")
         c1.info("Only a **start** snapshot exists: the commitment is shown. Delivered, carry over and Say/Do "
-                "are calculated with the **close** snapshot (or a **mid-sprint** one to see progress).", icon="⏳")
+                "are calculated with the **close** snapshot (or a **mid-sprint** one to see progress).", icon=":material/hourglass_top:")
     else:
         c1.caption(f"Start: {s['inicio_ts']} · Close: {s['cierre_ts']} ({tipo_txt(s['cierre_tipo'])}) · Unit: tickets")
     if intermedio:
-        c1.warning("Report **to date** (mid-sprint snapshot): results are partial.", icon="⏳")
+        c1.warning("Report **to date** (mid-sprint snapshot): results are partial.", icon=":material/hourglass_top:")
     with c2:
         d1, d2, d3 = st.columns(3)
         nombre = f"sprint_report_{s['sprint']}".replace(" ", "_")
-        d1.download_button("⬇️ HTML", to_html(rep, cfg), f"{nombre}.html", "text/html",
+        d1.download_button("HTML", to_html(rep, cfg), f"{nombre}.html", "text/html", icon=":material/download:",
                            help="One-page report to email or print to PDF")
-        d2.download_button("⬇️ Excel", to_excel(rep), f"{nombre}.xlsx",
-                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        d3.download_button("⬇️ CSV", detail_table(rep["detalle"]).to_csv(index=False).encode("utf-8-sig"),
-                           f"{nombre}_detail.csv", "text/csv")
+        d2.download_button("Excel", to_excel(rep), f"{nombre}.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", icon=":material/download:")
+        d3.download_button("CSV", detail_table(rep["detalle"]).to_csv(index=False).encode("utf-8-sig"),
+                           f"{nombre}_detail.csv", "text/csv", icon=":material/download:")
 
     tabs = st.tabs(["1 · Sprint Summary", "2 · By status", "3 · By component", "4 · Blockers",
-                    "5 · Verifying", "6 · Carry over", "📈 History", "🔎 Detail"])
+                    "5 · Verifying", "6 · Carry over", ":material/trending_up: History", ":material/table_rows: Detail"])
 
     # ---------------------------------------------------------------- 1
     with tabs[0]:
@@ -282,7 +283,7 @@ def pagina_reporte():
                 ftab = ftab.drop(columns="Error")
             st.dataframe(ftab, hide_index=True, use_container_width=True)
             st.caption(("Formulas are calculated at close. " if sin_cierre else "")
-                       + "Edit or add formulas in ⚙️ Settings → Metrics & formulas.")
+                       + "Edit or add formulas in :material/settings: Settings → Metrics & formulas.")
         if not sin_cierre:
             res = rep["detalle"]["resultado"].value_counts()
             st.caption(" · ".join(f"**{k}**: {v}" for k, v in res.items()))
@@ -341,7 +342,7 @@ def pagina_reporte():
         k[2].metric("Average days blocked", f"{dias.mean():.1f}" if dias.notna().any() else "—")
         k[3].metric("Max days blocked", f"{dias.max():.0f}" if dias.notna().any() else "—")
         if bl.empty:
-            st.success("No blockers in this snapshot 🎉")
+            st.success("No blockers in this snapshot", icon=":material/check_circle:")
         else:
             st.caption("You can fill in **Reason, Owning team, ETA and Next action** right here and save. "
                        "They are stored in data/notas_blockers.csv (Jira is not modified).")
@@ -350,11 +351,11 @@ def pagina_reporte():
                 disabled=[c for c in bl.columns if c not in ("Reason", "Owning team", "ETA", "Next action")],
                 column_config={"Days blocked": st.column_config.NumberColumn(format="%d d"),
                                "Last comment": st.column_config.TextColumn(width="large")})
-            if st.button("💾 Save blocker notes", type="primary"):
+            if st.button("Save blocker notes", icon=":material/save:", type="primary"):
                 save_notes(cfg, edit.rename(columns={"Ticket": "key", "Reason": "razon_bloqueo",
                                                      "Owning team": "equipo_responsable",
                                                      "ETA": "eta", "Next action": "proxima_accion"}))
-                st.success("Notes saved")
+                st.success("Notes saved", icon=":material/check:")
                 st.rerun()
             bar_chart(list(bl["Ticket"]), {"Days blocked": [float(x) if pd.notna(x) else 0 for x in bl["Days blocked"]]},
                       horizontal=True, height=max(220, 34 * len(bl)), unit=" days")
@@ -369,9 +370,9 @@ def pagina_reporte():
         k[2].metric("Average days in verifying", f"{dias.mean():.1f}" if dias.notna().any() else "—")
         k[3].metric("Max days in verifying", f"{dias.max():.0f}" if dias.notna().any() else "—")
         if vf.empty:
-            st.success("No tickets in verification in this snapshot 🎉")
+            st.success("No tickets in verification in this snapshot", icon=":material/check_circle:")
         else:
-            st.caption("Tickets whose status is in the **Verifying** category (⚙️ Settings → Statuses). "
+            st.caption("Tickets whose status is in the **Verifying** category (:material/settings: Settings → Statuses). "
                        "*Days in verifying* counts from the last time the ticket entered that category.")
             st.dataframe(vf, hide_index=True, use_container_width=True,
                          column_config={"Days in verifying": st.column_config.NumberColumn(format="%d d"),
@@ -385,7 +386,7 @@ def pagina_reporte():
         co = rep["carry_over"]
         if sin_cierre:
             st.info("Carry over is calculated at sprint **close**: the tickets still in the sprint that did not "
-                    "reach Done. With a **mid-sprint** snapshot you can see how it is going to date.", icon="⏳")
+                    "reach Done. With a **mid-sprint** snapshot you can see how it is going to date.", icon=":material/hourglass_top:")
             carry_in_tabla(rep["carry_in"], s)
         else:
             carry_over_tab(co, s, intermedio)
@@ -412,7 +413,7 @@ def carry_in_tabla(ci: pd.DataFrame, s: dict):
     k[2].metric("Carried 3+ sprints", int((ci["Sprints carried"] >= 3).sum()) if len(ci) else 0)
     k[3].metric("Blocked at start", int((ci["Blocked at start"] == "Yes").sum()) if len(ci) else 0)
     if ci.empty:
-        st.success("No committed ticket comes from a previous sprint 🎉")
+        st.success("No committed ticket comes from a previous sprint", icon=":material/check_circle:")
         return
     st.dataframe(ci, hide_index=True, use_container_width=True,
                  column_config={"Summary": st.column_config.TextColumn(width="large"),
@@ -504,7 +505,7 @@ def historico_tab(lst: pd.DataFrame, m: dict):
 
 
 # ========================================================================
-#  ⬇️ EXTRACTION
+#  EXTRACTION
 # ========================================================================
 @st.cache_data(ttl=600, show_spinner="Looking up sprints in Jira…")
 def _sprints_jira(cfg_yaml: str) -> list[dict]:
@@ -518,7 +519,7 @@ def _sprints_reconstruibles(cfg_yaml: str) -> list[dict]:
 
 def selector_sprint() -> str | None:
     """Sprint list taken from Jira (Sprint field of the filter's tickets). None = detect the active one."""
-    AUTO, OTRO = "🔎 Detect the active sprint automatically", "✏️ Type another name…"
+    AUTO, OTRO = "Detect the active sprint automatically", "Type another name…"
     estado_txt = {"active": "active", "future": "future", "closed": "closed"}
     usa_comodin = "{sprint}" in (cfg.get("jira", {}).get("jql") or "")
 
@@ -554,8 +555,8 @@ def selector_sprint() -> str | None:
     if any(o != opciones[elegido] for o in originales):
         st.caption("In Jira: " + " · ".join(originales))
     if aviso:
-        st.caption(f"⚠️ {aviso}")
-    if jira and st.button("🔄 Refresh sprint list", key="refrescar_sprints"):
+        st.caption(f":material/warning: {aviso}")
+    if jira and st.button("Refresh sprint list", icon=":material/refresh:", key="refrescar_sprints"):
         _sprints_jira.clear()
         st.rerun()
     if opciones[elegido] == OTRO:
@@ -600,24 +601,24 @@ def seccion_filtro():
     st.markdown(f"**Extraction JQL** · {origen}")
     if jql:
         st.code(jql, language="sql")
-    with st.expander("✏️ Change filter / preview results", expanded=jql is None):
+    with st.expander("Change filter / preview results", icon=":material/edit:", expanded=jql is None):
         st.markdown("Paste the **filter number** or the **full link** (e.g. `https://...issues/?filter=12345`). "
                     "If you fill in the JQL, it takes priority over the filter. `{sprint}` in the JQL is replaced "
                     "by the chosen sprint name.")
         fid = st.text_input("Filter (ID or link)", cfg["jira"].get("filtro_id", ""))
         if fid:
-            st.caption(f"Detected ID: **{parse_filter_id(fid) or '❌ no number found'}**")
+            st.caption(f"Detected ID: **{parse_filter_id(fid) or ':material/close: no number found'}**")
         jql_txt = st.text_area("JQL (optional)", cfg["jira"].get("jql", ""), height=90,
                                placeholder='project = QA AND sprint in openSprints()   or   sprint = "{sprint}"')
         ps = st.number_input("Tickets per page", 10, 500, int(cfg["jira"].get("page_size", 100)), step=10)
         a, b = st.columns(2)
-        if a.button("💾 Save filter", type="primary"):
+        if a.button("Save filter", icon=":material/save:", type="primary"):
             cfg["jira"]["filtro_id"] = parse_filter_id(fid)
             cfg["jira"]["jql"], cfg["jira"]["page_size"] = jql_txt.strip(), int(ps)
             save_config(cfg)
             _limpiar_caches()
             st.rerun()
-        if b.button("👀 Preview results", disabled=not env_ok()):
+        if b.button("Preview results", icon=":material/visibility:", disabled=not env_ok()):
             try:
                 tmp = dict(cfg, jira=dict(cfg["jira"], filtro_id=parse_filter_id(fid), jql=jql_txt.strip()))
                 cli = client_from_env(tmp)
@@ -642,9 +643,9 @@ def seccion_filtro():
 
 
 def pagina_extraccion():
-    st.title("⬇️ Extraction from Jira")
+    st.title(":material/cloud_download: Extraction from Jira")
     if not env_ok():
-        st.error("Missing credentials. Go to ⚙️ Settings → Connection.")
+        st.error("Missing credentials. Go to :material/settings: Settings → Connection.")
     jql_base = seccion_filtro()
 
     st.subheader("Snapshot")
@@ -654,7 +655,7 @@ def pagina_extraccion():
                          "mid-sprint = snapshot in the middle of the sprint")
     with c2:
         sprint = selector_sprint()
-    ir = st.button("▶️ Run extraction", type="primary", disabled=not env_ok())
+    ir = st.button("Run extraction", icon=":material/play_arrow:", type="primary", disabled=not env_ok())
     if ir:
         logs = []
         with st.status("Extracting from Jira...", expanded=True) as stt:
@@ -678,7 +679,7 @@ def pagina_extraccion():
             reconstruibles = _sprints_reconstruibles(cfg_yaml)
         except Exception as e:
             catalogo, reconstruibles = {}, []
-            st.caption(f"⚠️ Could not load the sprints of the team's boards: {e}")
+            st.caption(f":material/warning: Could not load the sprints of the team's boards: {e}")
         if reconstruibles:
             fmt = lambda t: t.strftime("%Y-%m-%d") if t is not None else "…"
             opts_r = {f"{s['name']} · {fmt(s['start'])} → {fmt(s['complete'])}"
@@ -704,7 +705,7 @@ def pagina_extraccion():
                 st.markdown(f"**{opts_r[e]}** · {len(grupo)} Jira sprint(s): " + ", ".join(
                     f"{s['name']} (id {s['id']}, {fmt(s['start'])} → {fmt(s['complete'] or s['end'])})" for s in grupo))
                 st.code(armar_jql_reconstruccion(cfg, jql_base, grupo), language="sql")
-            if st.button("🧩 Rebuild", disabled=not elegidos):
+            if st.button("Rebuild", icon=":material/history:", disabled=not elegidos):
                 with st.status("Rebuilding from the Jira history...", expanded=True) as stt:
                     try:
                         cfg_r = dict(cfg, reconstruccion=dict(rc, tolerancia_dias=int(tol)))
@@ -716,11 +717,11 @@ def pagina_extraccion():
                     except Exception as ex:
                         stt.update(label="Rebuild error", state="error")
                         st.exception(ex)
-            if st.button("🔄 Refresh board sprints", key="refrescar_reconstruibles"):
+            if st.button("Refresh board sprints", icon=":material/refresh:", key="refrescar_reconstruibles"):
                 _limpiar_caches()
                 st.rerun()
     else:
-        st.caption("Missing credentials. Go to ⚙️ Settings → Connection.")
+        st.caption("Missing credentials. Go to :material/settings: Settings → Connection.")
 
     st.subheader("Saved snapshots")
     lst = list_snapshots(cfg)
@@ -730,7 +731,7 @@ def pagina_extraccion():
         vista = lst.drop(columns="archivo").assign(tipo=lst["tipo"].map(tipo_txt)) \
                    .rename(columns={"tipo": "type", "fecha": "date", "fuente": "source"})
         st.dataframe(vista, hide_index=True, use_container_width=True)
-        with st.expander("🗑️ Delete a snapshot"):
+        with st.expander("Delete a snapshot", icon=":material/delete:"):
             opts = {f"{r['sprint']} · {tipo_txt(r['tipo'])} · {r['fecha']}": r["archivo"] for _, r in lst.iterrows()}
             sel = st.selectbox("Snapshot", list(opts))
             ok = st.checkbox("I confirm I want to delete it (cannot be undone)")
@@ -743,7 +744,7 @@ def pagina_extraccion():
     out = data_dir(cfg) / "powerbi"
     st.caption(f"The CSVs are regenerated after each extraction in: `{out}`. "
                "In Power BI: Get data → Folder (or Text/CSV), point to that path, then 'Refresh'.")
-    if st.button("🔄 Regenerate Power BI CSVs"):
+    if st.button("Regenerate Power BI CSVs", icon=":material/sync:"):
         files = export_powerbi(cfg)
         st.success(f"{len(files)} files generated")
     if out.exists():
@@ -772,10 +773,10 @@ def pagina_extraccion():
 
 
 # ========================================================================
-#  ⚙️ SETTINGS
+#  SETTINGS
 # ========================================================================
 def pagina_config():
-    st.title("⚙️ Settings")
+    st.title(":material/settings: Settings")
     c = cfg
     t = st.tabs(["Connection", "Fields", "Statuses", "Components",
                  "Metrics & formulas", "General", "Advanced YAML"])
@@ -795,12 +796,12 @@ def pagina_config():
         app_pw = st.text_input("Web app password (optional)", type="password",
                                placeholder="(one is saved)" if env.get("APP_PASSWORD") else "no password")
         a, b = st.columns(2)
-        if a.button("💾 Save connection", type="primary"):
+        if a.button("Save connection", icon=":material/save:", type="primary"):
             save_env({"JIRA_URL": url.strip().rstrip("/"), "JIRA_EMAIL": email.strip(),
                       "JIRA_TOKEN": token.strip() or None, "APP_PASSWORD": app_pw or None})
             c["jira"]["tipo"], c["jira"]["verificar_ssl"] = tipo, ssl
-            guardar(c, "Connection saved ✔ (reload the page if you changed the password)")
-        if b.button("🔌 Test connection"):
+            guardar(c, "Connection saved (reload the page if you changed the password)")
+        if b.button("Test connection", icon=":material/cable:"):
             try:
                 me = client_from_env(c).myself()
                 st.success(f"Connected as **{me.get('displayName', me.get('name'))}**")
@@ -818,11 +819,11 @@ def pagina_config():
         cols = st.columns(2)
         nuevos = {k: cols[i % 2].text_input(v, f.get(k, "") or "", key=f"campo_{k}")
                   for i, (k, v) in enumerate(labels.items())}
-        if st.button("💾 Save fields", type="primary"):
+        if st.button("Save fields", icon=":material/save:", type="primary"):
             f.update({k: v.strip() for k, v in nuevos.items()})
             guardar(c)
         st.divider()
-        busca = st.text_input("🔍 Search Jira fields by name", placeholder="sprint, flag, team...")
+        busca = st.text_input(":material/search: Search Jira fields by name", placeholder="sprint, flag, team...")
         if st.button("Search fields"):
             try:
                 fl = pd.DataFrame(client_from_env(c).fields())
@@ -845,7 +846,7 @@ def pagina_config():
                             use_container_width=True, hide_index=True, key="estados_ed",
                             column_config={"Category": st.column_config.SelectboxColumn(options=buckets, required=True)})
         a, b = st.columns(2)
-        if b.button("📥 Load statuses found in the filter"):
+        if b.button("Load statuses found in the filter", icon=":material/playlist_add:"):
             try:
                 issues = client_from_env(c).search(build_jql(c, "SPRINT"), ["status"], 100)
                 vistos = {}
@@ -865,7 +866,7 @@ def pagina_config():
         lbls = st.text_input("Labels that mean blocked (comma separated)", ", ".join(bq.get("labels", [])))
         orden = st.text_input("Category order (comma separated)", ", ".join(buckets),
                               help="You can add new categories here, e.g. 'Code Review'")
-        if a.button("💾 Save statuses", type="primary"):
+        if a.button("Save statuses", icon=":material/save:", type="primary"):
             mapa = {}
             for _, r in ed.dropna(subset=["Jira status", "Category"]).iterrows():
                 if str(r["Jira status"]).strip():
@@ -889,7 +890,7 @@ def pagina_config():
                               disabled=fuente != "campo")
         valores = st.text_input("Components to report (comma separated)", ", ".join(cp.get("valores", [])))
         otro = st.text_input("Name for tickets without a component", cp.get("sin_componente", "Other"))
-        if st.button("💾 Save components", type="primary"):
+        if st.button("Save components", icon=":material/save:", type="primary"):
             cp.update(fuente=fuente, campo=campo.strip(), sin_componente=otro.strip() or "Other",
                       valores=[v.strip() for v in valores.split(",") if v.strip()])
             guardar(c)
@@ -927,7 +928,7 @@ def pagina_config():
         nuevo["metricas"] = dict(mt, categorias_entregado=ent, categorias_ingenieria=ing,
                                  tipos_excluidos=[t_.strip() for t_ in excl.split(",") if t_.strip()],
                                  meta_say_do=meta_sd, meta_ingenieria=meta_en)
-        if x.button("🧪 Test with the latest sprint"):
+        if x.button("Test with the latest sprint", icon=":material/science:"):
             lst = list_snapshots(c)
             if lst.empty:
                 st.warning("No snapshots to test with.")
@@ -942,7 +943,7 @@ def pagina_config():
                 st.dataframe(pd.DataFrame(rep["formulas"])[["nombre", "texto", "error"]]
                              .rename(columns={"nombre": "name", "texto": "value"}),
                              hide_index=True, use_container_width=True)
-        if y.button("💾 Save metrics & formulas", type="primary"):
+        if y.button("Save metrics & formulas", icon=":material/save:", type="primary"):
             guardar(nuevo)
 
     # ----------------------------------------------------------- general
@@ -961,7 +962,7 @@ def pagina_config():
         prueba = st.text_input("Test with a Jira name", placeholder="QA - PI34.1 Automation")
         if prueba:
             st.caption(f"→ **{normaliza_sprint(prueba, {'sprints': {'patron': patron}})}**")
-        if st.button("💾 Save general", type="primary"):
+        if st.button("Save general", icon=":material/save:", type="primary"):
             ap.update(titulo=titulo, equipo=equipo)
             h.update(inicio=hi, cierre=hc)
             sp.update(patron=patron.strip())
@@ -972,21 +973,21 @@ def pagina_config():
         st.caption("Edit config.yaml directly. A copy is saved to config.backup.yaml before overwriting.")
         raw = st.text_area("config.yaml", yaml.safe_dump(c, allow_unicode=True, sort_keys=False), height=500)
         a, b = st.columns(2)
-        if a.button("💾 Save YAML", type="primary"):
+        if a.button("Save YAML", icon=":material/save:", type="primary"):
             try:
                 guardar(yaml.safe_load(raw))
             except yaml.YAMLError as e:
                 st.error(f"Invalid YAML: {e}")
         bk = BASE_DIR / "config.backup.yaml"
-        if bk.exists() and b.button("↩️ Restore previous backup"):
-            guardar(yaml.safe_load(bk.read_text(encoding="utf-8")), "Backup restored ✔")
+        if bk.exists() and b.button("Restore previous backup", icon=":material/restore:"):
+            guardar(yaml.safe_load(bk.read_text(encoding="utf-8")), "Backup restored")
 
 
 # ========================================================================
-#  ❓ HELP
+#  HELP
 # ========================================================================
 def pagina_ayuda():
-    st.title("❓ How it is calculated")
+    st.title(":material/help: How it is calculated")
     st.markdown("""
 | Metric | Definition (default) |
 |---|---|
@@ -1001,7 +1002,7 @@ def pagina_ayuda():
 | **Blocked** | At close: *Blocked* category, flag, or blocking label |
 | **Verifying** | At close: status in the *Verifying* category; days counted from when it last entered it |
 
-Everything is measured in **number of tickets**. Adjust it in ⚙️ Settings (which statuses count, formulas).
+Everything is measured in **number of tickets**. Adjust it in :material/settings: Settings (which statuses count, formulas).
 
 **Weekly flow**
 1. Tuesday 9:00 → **start** snapshot (commitment).
@@ -1013,5 +1014,5 @@ Everything is measured in **number of tickets**. Adjust it in ⚙️ Settings (w
 
 
 # ------------------------------------------------------------------ router
-{"📊 Report": pagina_reporte, "⬇️ Extraction": pagina_extraccion,
- "⚙️ Settings": pagina_config, "❓ Help": pagina_ayuda}[seccion]()
+{":material/bar_chart: Report": pagina_reporte, ":material/cloud_download: Extraction": pagina_extraccion,
+ ":material/settings: Settings": pagina_config, ":material/help: Help": pagina_ayuda}[seccion]()
