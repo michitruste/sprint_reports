@@ -98,6 +98,38 @@ def build_jql(cfg: dict, sprint: str | None = None) -> str:
     return f"filter = {fid}"
 
 
+def _patron_clausula_sprint(campo_sprint: str = "") -> re.Pattern:
+    """Regex of a JQL condition on the Sprint field: `sprint in openSprints()`, `Sprint = "{sprint}"`,
+    `sprint not in futureSprints()`, `cf[10020] in (1, 2)`, `sprint is EMPTY`..."""
+    nombres = [r'"?sprint"?']
+    m = re.fullmatch(r"customfield_(\d+)", str(campo_sprint or ""))
+    if m:
+        nombres.append(rf"cf\[{m.group(1)}\]")
+    valor = r"""(?:\w+\s*\([^()]*\)|\([^()]*\)|"[^"]*"|'[^']*'|\{sprint\}|[\w.-]+)"""
+    operador = r"(?:not\s+in|in|!=|=|is\s+not|is)"
+    return re.compile(rf"(?<![\w.\"])(?:{'|'.join(nombres)})\s*{operador}\s*{valor}", re.IGNORECASE)
+
+
+def jql_reemplaza_sprint(jql: str, clausula: str, campo_sprint: str = "") -> str:
+    """Replaces every condition on the Sprint field of `jql` with `clausula`; if it has none,
+    adds `AND clausula`. Keeps ORDER BY at the end.
+
+    "project = QA AND sprint in openSprints() ORDER BY rank" + "sprint in (101, 102)"
+    -> "project = QA AND sprint in (101, 102) ORDER BY rank"
+    """
+    jql = str(jql or "").strip()
+    m = re.search(r"\s+order\s+by\s+.*$", jql, re.IGNORECASE | re.DOTALL)
+    cuerpo, orden = (jql[:m.start()], jql[m.start():]) if m else (jql, "")
+    nuevo, n = _patron_clausula_sprint(campo_sprint).subn(clausula, cuerpo)
+    if not n:
+        nuevo = f"({cuerpo}) AND {clausula}" if cuerpo.strip() else clausula
+    return nuevo + orden
+
+
+def tiene_clausula_sprint(jql: str, campo_sprint: str = "") -> bool:
+    return bool(_patron_clausula_sprint(campo_sprint).search(str(jql or "")))
+
+
 # Two capture groups (PI number, sprint number). Accepts "PI34.1", "PI 34-1", "PI-34.1",
 # "PI39 | Sprint 4", "PI39 Sprint 4"... and they all become "PI<n>.<s>".
 PATRON_SPRINT_DEFAULT = r"PI\s*[-_.]?\s*(\d{1,3})\s*(?:[._-]|[|:/-]?\s*Sprint\s*[-_#]?)\s*(\d{1,2})\b"

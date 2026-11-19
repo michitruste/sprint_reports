@@ -19,9 +19,11 @@ from core.config import (build_jql, load_config, load_env, normaliza_sprint, par
 from core.export import export_powerbi, to_excel, to_html
 from core.metrics import (GRP_ADDED, GRP_COMMITTED, SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
-from core.reconstruct import reconstruir, sprints_reconstruibles
+from core.reconstruct import (MODOS_GRUPO, armar_jql_reconstruccion, catalogo_sprints, jql_filtro, reconstruir,
+                              sprints_del_grupo, sprints_reconstruibles)
 from core.snapshots import (extract, client_from_env, list_snapshots, load_notes, load_snapshot,
-                            normalize, opciones_sprint, save_notes, sprints_en_filtro, FUENTE_CHANGELOG,
+                            normalize, opciones_sprint, requested_fields, save_notes, sprints_en_filtro,
+                            FUENTE_CHANGELOG,
                             NOTAS_COLS, TIPO_LABEL)
 
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
@@ -511,7 +513,7 @@ def _sprints_jira(cfg_yaml: str) -> list[dict]:
 
 @st.cache_data(ttl=600, show_spinner="Looking up the sprints of the team's boards…")
 def _sprints_reconstruibles(cfg_yaml: str) -> list[dict]:
-    return sprints_reconstruibles(yaml.safe_load(cfg_yaml))
+    return sprints_reconstruibles(yaml.safe_load(cfg_yaml), catalogo=_catalogo(cfg_yaml))
 
 
 def selector_sprint() -> str | None:
@@ -561,16 +563,91 @@ def selector_sprint() -> str | None:
     return opciones[elegido]
 
 
+@st.cache_data(ttl=600, show_spinner="Reading the filter's JQL from Jira…")
+def _jql_filtro(cfg_yaml: str) -> tuple[str, str]:
+    c = yaml.safe_load(cfg_yaml)
+    return jql_filtro(c, client_from_env(c))
+
+
+@st.cache_data(ttl=600, show_spinner="Reading the sprints of the team's boards…")
+def _catalogo(cfg_yaml: str) -> dict:
+    c = yaml.safe_load(cfg_yaml)
+    return catalogo_sprints(c, client_from_env(c), log=lambda *_: None)
+
+
+def _limpiar_caches():
+    for f in (_jql_filtro, _catalogo, _sprints_jira, _sprints_reconstruibles):
+        f.clear()
+
+
+def jql_extraccion() -> tuple[str | None, str]:
+    """(JQL used by the extraction, where it comes from); JQL None if it cannot be shown."""
+    if (cfg.get("jira", {}).get("jql") or "").strip():
+        return cfg["jira"]["jql"].strip(), "JQL in the settings"
+    if not parse_filter_id(cfg.get("jira", {}).get("filtro_id", "")):
+        return None, "No filter yet: set one below."
+    if not env_ok():
+        return None, f"filter = {parse_filter_id(cfg['jira']['filtro_id'])} (no credentials to read its JQL)"
+    try:
+        return _jql_filtro(yaml.safe_dump(cfg, allow_unicode=True))
+    except Exception as e:
+        return None, f"filter = {parse_filter_id(cfg['jira']['filtro_id'])} (could not read its JQL: {e})"
+
+
+def seccion_filtro():
+    """Filter selection + preview (moved here from Settings)."""
+    jql, origen = jql_extraccion()
+    st.markdown(f"**Extraction JQL** · {origen}")
+    if jql:
+        st.code(jql, language="sql")
+    with st.expander("✏️ Change filter / preview results", expanded=jql is None):
+        st.markdown("Paste the **filter number** or the **full link** (e.g. `https://...issues/?filter=12345`). "
+                    "If you fill in the JQL, it takes priority over the filter. `{sprint}` in the JQL is replaced "
+                    "by the chosen sprint name.")
+        fid = st.text_input("Filter (ID or link)", cfg["jira"].get("filtro_id", ""))
+        if fid:
+            st.caption(f"Detected ID: **{parse_filter_id(fid) or '❌ no number found'}**")
+        jql_txt = st.text_area("JQL (optional)", cfg["jira"].get("jql", ""), height=90,
+                               placeholder='project = QA AND sprint in openSprints()   or   sprint = "{sprint}"')
+        ps = st.number_input("Tickets per page", 10, 500, int(cfg["jira"].get("page_size", 100)), step=10)
+        a, b = st.columns(2)
+        if a.button("💾 Save filter", type="primary"):
+            cfg["jira"]["filtro_id"] = parse_filter_id(fid)
+            cfg["jira"]["jql"], cfg["jira"]["page_size"] = jql_txt.strip(), int(ps)
+            save_config(cfg)
+            _limpiar_caches()
+            st.rerun()
+        if b.button("👀 Preview results", disabled=not env_ok()):
+            try:
+                tmp = dict(cfg, jira=dict(cfg["jira"], filtro_id=parse_filter_id(fid), jql=jql_txt.strip()))
+                cli = client_from_env(tmp)
+                q = build_jql(tmp, "SPRINT")
+                if not jql_txt.strip() and parse_filter_id(fid):
+                    try:
+                        info = cli.filter_info(parse_filter_id(fid))
+                        st.info(f"Filter **{info.get('name')}** → `{info.get('jql')}`")
+                    except Exception:
+                        pass
+                issues = cli.search(q, requested_fields(tmp), 100)
+                df = normalize(issues, tmp, datetime.now())
+                st.success(f"{len(df)} tickets")
+                st.dataframe(df[["key", "summary", "issue_type", "status", "categoria",
+                                 "componente", "sprint_actual", "bloqueado"]].head(200)
+                             .rename(columns={"categoria": "category", "componente": "component",
+                                              "sprint_actual": "current_sprint", "bloqueado": "blocked"}),
+                             hide_index=True, use_container_width=True)
+            except Exception as e:
+                st.error(str(e))
+    return jql
+
+
 def pagina_extraccion():
     st.title("⬇️ Extraction from Jira")
-    try:
-        jql_preview = build_jql(cfg, "<sprint name>")
-    except ValueError as e:
-        jql_preview = f"⚠️ {e}"
-    st.code(jql_preview, language="sql")
     if not env_ok():
         st.error("Missing credentials. Go to ⚙️ Settings → Connection.")
+    jql_base = seccion_filtro()
 
+    st.subheader("Snapshot")
     c1, c2 = st.columns(2)
     tipo = c1.radio("Snapshot type", ["inicio", "cierre", "intermedio"], horizontal=True, format_func=tipo_txt,
                     help="start = commitment (Tuesday 9:00) · close = outcome (Tuesday 17:30) · "
@@ -595,30 +672,52 @@ def pagina_extraccion():
                "and completed in Jira. Real snapshots are preferred whenever they exist. Takes about one Jira "
                "call per ticket.")
     if env_ok():
+        cfg_yaml = yaml.safe_dump(cfg, allow_unicode=True)
         try:
-            reconstruibles = _sprints_reconstruibles(yaml.safe_dump(cfg, allow_unicode=True))
+            catalogo = _catalogo(cfg_yaml)
+            reconstruibles = _sprints_reconstruibles(cfg_yaml)
         except Exception as e:
-            reconstruibles = []
+            catalogo, reconstruibles = {}, []
             st.caption(f"⚠️ Could not load the sprints of the team's boards: {e}")
         if reconstruibles:
             fmt = lambda t: t.strftime("%Y-%m-%d") if t is not None else "…"
             opts_r = {f"{s['name']} · {fmt(s['start'])} → {fmt(s['complete'])}"
                       + (" · active (start only)" if s["state"] == "active" else ""): s["name"]
                       for s in reconstruibles}
+            rc = cfg.get("reconstruccion", {}) or {}
+            c1, c2 = st.columns([3, 1])
+            modo = c1.radio("Match the Jira sprints of each sprint by", list(MODOS_GRUPO), horizontal=True,
+                            format_func=MODOS_GRUPO.get, key="rebuild_modo",
+                            index=list(MODOS_GRUPO).index(rc.get("agrupar_por", "nombre"))
+                            if rc.get("agrupar_por", "nombre") in MODOS_GRUPO else 0,
+                            help="Normalized name: QA - PI39.4 and PI39.4 Automation are one sprint. "
+                                 "+ dates: also sprints of other boards with another name whose start and end "
+                                 "are within the tolerance.")
+            tol = c2.number_input("Tolerance (days)", 0, 14, int(rc.get("tolerancia_dias", 2)),
+                                  key="rebuild_tol", disabled=modo != "fechas")
             elegidos = st.multiselect("Sprints to rebuild", list(opts_r), key="rebuild_sel")
+            if jql_base is None:
+                st.warning("The filter's JQL is not available: the rebuild would use only `sprint in (<IDs>)`, "
+                           "without the rest of your filter (see the Filter section above).")
+            for e in elegidos:  # JQL preview: the filter with its Sprint condition replaced by these IDs
+                grupo = sprints_del_grupo(cfg, catalogo, opts_r[e], modo, tol)
+                st.markdown(f"**{opts_r[e]}** · {len(grupo)} Jira sprint(s): " + ", ".join(
+                    f"{s['name']} (id {s['id']}, {fmt(s['start'])} → {fmt(s['complete'] or s['end'])})" for s in grupo))
+                st.code(armar_jql_reconstruccion(cfg, jql_base, grupo), language="sql")
             if st.button("🧩 Rebuild", disabled=not elegidos):
                 with st.status("Rebuilding from the Jira history...", expanded=True) as stt:
                     try:
+                        cfg_r = dict(cfg, reconstruccion=dict(rc, tolerancia_dias=int(tol)))
                         for e in elegidos:
                             st.write(f"**{opts_r[e]}**")
-                            reconstruir(cfg, opts_r[e], log=st.write)
+                            reconstruir(cfg_r, opts_r[e], log=st.write, modo=modo, catalogo=catalogo)
                         export_powerbi(cfg)
                         stt.update(label=f"Done: {len(elegidos)} sprint(s) rebuilt", state="complete")
                     except Exception as ex:
                         stt.update(label="Rebuild error", state="error")
                         st.exception(ex)
             if st.button("🔄 Refresh board sprints", key="refrescar_reconstruibles"):
-                _sprints_reconstruibles.clear()
+                _limpiar_caches()
                 st.rerun()
     else:
         st.caption("Missing credentials. Go to ⚙️ Settings → Connection.")
@@ -678,7 +777,7 @@ def pagina_extraccion():
 def pagina_config():
     st.title("⚙️ Settings")
     c = cfg
-    t = st.tabs(["Connection", "Filter / JQL", "Fields", "Statuses", "Components",
+    t = st.tabs(["Connection", "Fields", "Statuses", "Components",
                  "Metrics & formulas", "General", "Advanced YAML"])
 
     # ---------------------------------------------------------- connection
@@ -708,46 +807,8 @@ def pagina_config():
             except Exception as e:
                 st.error(str(e))
 
-    # ------------------------------------------------------------ filter
-    with t[1]:
-        st.markdown("Paste the **filter number** or the **full link** (e.g. `https://...issues/?filter=12345`). "
-                    "If you fill in the JQL, it takes priority.")
-        fid = st.text_input("Filter (ID or link)", c["jira"].get("filtro_id", ""))
-        if fid:
-            st.caption(f"Detected ID: **{parse_filter_id(fid) or '❌ no number found'}**")
-        jql = st.text_area("JQL (optional)", c["jira"].get("jql", ""), height=90,
-                           placeholder='project = QA AND sprint in openSprints()   or   sprint = "{sprint}"')
-        ps = st.number_input("Tickets per page", 10, 500, int(c["jira"].get("page_size", 100)), step=10)
-        a, b = st.columns(2)
-        if a.button("💾 Save filter", type="primary"):
-            c["jira"]["filtro_id"] = parse_filter_id(fid)
-            c["jira"]["jql"], c["jira"]["page_size"] = jql.strip(), int(ps)
-            guardar(c)
-        if b.button("👀 Preview results"):
-            try:
-                tmp = dict(c, jira=dict(c["jira"], filtro_id=parse_filter_id(fid), jql=jql.strip()))
-                q = build_jql(tmp, "SPRINT")
-                cli = client_from_env(tmp)
-                if not jql.strip() and parse_filter_id(fid):
-                    try:
-                        info = cli.filter_info(parse_filter_id(fid))
-                        st.info(f"Filter **{info.get('name')}** → `{info.get('jql')}`")
-                    except Exception:
-                        pass
-                from core.snapshots import requested_fields
-                issues = cli.search(q, requested_fields(tmp), 100)
-                df = normalize(issues, tmp, datetime.now())
-                st.success(f"{len(df)} tickets")
-                st.dataframe(df[["key", "summary", "issue_type", "status", "categoria",
-                                 "componente", "sprint_actual", "bloqueado"]].head(200)
-                             .rename(columns={"categoria": "category", "componente": "component",
-                                              "sprint_actual": "current_sprint", "bloqueado": "blocked"}),
-                             hide_index=True, use_container_width=True)
-            except Exception as e:
-                st.error(str(e))
-
     # ------------------------------------------------------------ fields
-    with t[2]:
+    with t[1]:
         st.caption("Custom field IDs (customfield_XXXXX). Use the search below if you don't know them.")
         f = c.setdefault("campos", {})
         f.pop("story_points", None)  # no longer used: everything is measured in tickets
@@ -773,7 +834,7 @@ def pagina_config():
                 st.error(str(e))
 
     # ----------------------------------------------------------- statuses
-    with t[3]:
+    with t[2]:
         buckets = list(c.get("orden_categorias", []))
         st.caption("Map each Jira status to a report category. You can add rows (+ button below).")
         rows = [{"Jira status": s, "Category": b} for b, ss in (c.get("mapeo_estados") or {}).items() for s in ss or []]
@@ -817,7 +878,7 @@ def pagina_config():
             guardar(c)
 
     # ------------------------------------------------------- components
-    with t[4]:
+    with t[3]:
         cp = c.setdefault("componentes", {})
         fuentes = ["components", "labels", "campo"]
         fuente = st.radio("Where does the component come from?", fuentes, horizontal=True,
@@ -834,7 +895,7 @@ def pagina_config():
             guardar(c)
 
     # ------------------------------------------------- metrics and formulas
-    with t[5]:
+    with t[4]:
         mt = c.setdefault("metricas", {})
         mt.pop("unidad", None)  # no longer used: everything is measured in tickets
         buckets = list(c.get("orden_categorias", []))
@@ -885,7 +946,7 @@ def pagina_config():
             guardar(nuevo)
 
     # ----------------------------------------------------------- general
-    with t[6]:
+    with t[5]:
         ap = c.setdefault("app", {})
         titulo = st.text_input("Report title", ap.get("titulo", "Sprint Report"))
         equipo = st.text_input("Team", ap.get("equipo", ""))
@@ -907,7 +968,7 @@ def pagina_config():
             guardar(c)
 
     # -------------------------------------------------------------- yaml
-    with t[7]:
+    with t[6]:
         st.caption("Edit config.yaml directly. A copy is saved to config.backup.yaml before overwriting.")
         raw = st.text_area("config.yaml", yaml.safe_dump(c, allow_unicode=True, sort_keys=False), height=500)
         a, b = st.columns(2)

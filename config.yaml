@@ -126,7 +126,13 @@ reconstruccion:
   # Rebuild start/close snapshots from the Jira history (Extraction page or `extract.py rebuild`).
   # Board IDs whose sprints are read. Empty = detected from the Sprint field of the filter's tickets.
   boards: []
-  # Optional extra JQL that limits the tickets (e.g. component = Automation). Empty = every ticket of the sprint.
+  # The rebuild uses your filter's JQL with its Sprint condition (sprint in openSprints(), {sprint}...)
+  # replaced by `sprint in (<IDs of the rebuilt sprint>)`.
+  # How the Jira sprints of a rebuilt sprint are found: nombre = normalized name (QA - PI39.4 + PI39.4 Automation);
+  # fechas = also sprints of other boards whose start and end are within tolerancia_dias.
+  agrupar_por: nombre
+  tolerancia_dias: 2
+  # Optional extra JQL added to the filter's (e.g. component = Automation). Usually empty.
   jql_alcance: ''
   # Tickets added up to N minutes after the sprint was started still count as committed.
   margen_inicio_min: 0

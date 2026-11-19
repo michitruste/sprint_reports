@@ -41,12 +41,13 @@ In **⚙️ Settings**:
 | Tab | What to do |
 |---|---|
 | Connection | Type (Cloud/Server), URL, email and API token → **Test connection** |
-| Filter / JQL | Paste the filter link or just its number (`...?filter=12345`) → **Preview results** |
 | Fields | Find the *Sprint* and *Flagged* field IDs with the search box |
 | Statuses | **Load statuses found in the filter** and map each one to its category |
 | Components | Where Automation/Framework comes from (Components, Labels or a custom field) |
 | Metrics & formulas | What counts as Delivered / Engineering, targets and editable formulas |
 | General | Report title, team, schedule and the sprint name pattern |
+
+The **filter** is chosen on the ⬇️ Extraction page (see section 3).
 
 Credentials are stored in `.env` (never in `config.yaml`). Everything else lives in `config.yaml`,
 which you can also edit by hand. The keys in `config.yaml` are kept in Spanish for compatibility with
@@ -69,6 +70,10 @@ python extract.py report    # only regenerates Power BI + HTML
 python extract.py rebuild --sprint PI39.4   # rebuilds start/close from the Jira history (see below)
 ```
 The old Spanish names (`inicio`, `cierre`, `intermedio`, `reporte`) still work, so existing scheduled tasks keep running.
+
+**Filter:** on the ⬇️ Extraction page, at the top. It shows the **extraction JQL** (the JQL saved in your Jira
+filter, read from Jira, or the JQL you typed) and, under *Change filter / preview results*, lets you paste the
+filter number or link, type a JQL (it takes priority over the filter) and preview the tickets it returns.
 
 The sprint name is detected from the Sprint field (active sprint). To set it yourself: `--sprint "PI34.1"`.
 In the app it is chosen from a **sprint list taken from Jira** (Sprint field of the filter's tickets; the active one is
@@ -99,8 +104,17 @@ python extract.py rebuild --sprint PI39.3,PI39.4
 ```
 How it works:
 1. **Sprints and dates:** reads every sprint of the team's boards (detected from the Sprint field of the
-   filter, or `reconstruccion.boards`) with its `startDate` and `completeDate`. All Jira sprints with the
-   same normalized name (`QA - PI39 | Sprint 4`, `PI39.4 Automation`) are one sprint.
+   filter, or `reconstruccion.boards`) with its `startDate` and `completeDate`. The Jira sprints of the rebuilt
+   sprint are matched by (`reconstruccion.agrupar_por`, also a choice on the page):
+   - `nombre`: same normalized name (`QA - PI39 | Sprint 4`, `PI39.4 Automation` → PI39.4);
+   - `fechas`: those plus sprints of other boards with another naming (e.g. `Automation Sprint 12`) whose start
+     and end are within `tolerancia_dias` of theirs.
+   **Tickets:** your filter's JQL with its Sprint condition (`sprint in openSprints()`, `sprint = "{sprint}"`,
+   `sprint not in futureSprints()`…) replaced by `sprint in (<IDs of those sprints>)`, so the rest of the filter
+   (project, component, issue type…) still applies. Example:
+   `project = QA AND sprint in openSprints() ORDER BY Rank` → `project = QA AND sprint in (102, 103) ORDER BY Rank`.
+   If the filter has no Sprint condition, `AND sprint in (…)` is added. The page shows this JQL for each chosen
+   sprint before rebuilding.
 2. **Periods per ticket:** replays the changes of the Sprint field by sprint ID, so a ticket moved by hand
    from one sprint to another keeps the first one (Jira removes it from the field, not from the history).
 3. **Start / close:** a ticket enters the start if it was in the sprint when it was started
@@ -110,9 +124,11 @@ How it works:
    Blocked since and the last comment are also taken up to that date.
 
 Notes:
-- Tickets come from `sprint in (<ids>)` plus those Jira's sprint report lists as removed (internal endpoint;
-  if it is not available, removed tickets are only found if they still have the sprint in their history).
-  `reconstruccion.jql_alcance` adds a JQL restriction (e.g. `component = Automation`).
+- Tickets removed from the sprint no longer have it in their field: they are added from Jira's sprint report
+  (internal endpoint), still limited by the rest of your filter (`... AND key in (…)`). If that endpoint is not
+  available, they are missing.
+- If the filter's JQL cannot be read from Jira, only `sprint in (<IDs>)` is used (with a warning);
+  `reconstruccion.jql_alcance` adds an extra JQL restriction in any case (e.g. `component = Automation`).
 - Summary, type and component are the current ones. About one Jira call per ticket.
 - Rebuilt files end in `_changelog.csv` and show as *from Jira history*. Snapshots taken on time are
   preferred whenever they exist; rebuilding again replaces the previous rebuild. An active sprint only gets

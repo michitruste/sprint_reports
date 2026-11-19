@@ -25,7 +25,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from .config import build_jql, normaliza_sprint, status_lookup
+from .config import build_jql, jql_reemplaza_sprint, normaliza_sprint, parse_filter_id, status_lookup
 from .jira_client import JiraClient
 from .snapshots import (CAT_VERIFYING, FUENTE_CHANGELOG, _adf_text, _blocked_since, _category_since, add_days,
                         categoria_de,
@@ -227,12 +227,13 @@ def catalogo_sprints(cfg: dict, client: JiraClient, log=print) -> dict[str, dict
     return cat
 
 
-def sprints_reconstruibles(cfg: dict, client: JiraClient | None = None) -> list[dict]:
+def sprints_reconstruibles(cfg: dict, client: JiraClient | None = None, catalogo: dict | None = None) -> list[dict]:
     """Started sprints grouped by normalized name: [{name, state, start, complete, originales}],
     most recent first. state = active if any of its Jira sprints is still active."""
-    client = client or client_from_env(cfg)
+    if catalogo is None:
+        catalogo = catalogo_sprints(cfg, client or client_from_env(cfg), log=lambda *_: None)
     grupos: dict[str, dict] = {}
-    for s in catalogo_sprints(cfg, client, log=lambda *_: None).values():
+    for s in catalogo.values():
         if s["start"] is None:
             continue
         n = normaliza_sprint(s["name"], cfg)
@@ -245,6 +246,82 @@ def sprints_reconstruibles(cfg: dict, client: JiraClient | None = None) -> list[
         elif g["complete"] is not None:
             g["complete"] = max(g["complete"], s["complete"])
     return sorted(grupos.values(), key=lambda g: g["start"], reverse=True)
+
+
+# ------------------------------------------------- which Jira sprints and tickets
+MODOS_GRUPO = {"nombre": "Normalized name", "fechas": "Normalized name + sprints with the same dates"}
+
+
+def sprints_del_grupo(cfg: dict, catalogo: dict, sprint: str, modo: str | None = None,
+                      tolerancia_dias: int | None = None) -> list[dict]:
+    """Jira sprints that make up `sprint` (normalized name), oldest first.
+
+    modo "nombre": every started sprint whose name normalizes to `sprint` (QA - PI39.4, PI39.4 Automation).
+    modo "fechas": those plus any other started sprint whose start AND end fall within
+    `tolerancia_dias` of theirs (sprints of other boards with another naming, e.g. "Team Sprint 12").
+    """
+    rc = cfg.get("reconstruccion", {}) or {}
+    modo = modo or rc.get("agrupar_por", "nombre")
+    tol = pd.Timedelta(days=int(rc.get("tolerancia_dias", 2) if tolerancia_dias is None else tolerancia_dias))
+    sprint = normaliza_sprint(sprint, cfg)
+    grupo = {s["id"]: s for s in catalogo.values() if s["start"] and normaliza_sprint(s["name"], cfg) == sprint}
+    if modo == "fechas" and grupo:
+        fin = lambda s: s["complete"] or s["end"]
+        for s in catalogo.values():
+            if s["id"] in grupo or not s["start"]:
+                continue
+            if any(abs(s["start"] - g["start"]) <= tol and fin(s) is not None and fin(g) is not None
+                   and abs(fin(s) - fin(g)) <= tol for g in list(grupo.values())):
+                grupo[s["id"]] = s
+    return sorted(grupo.values(), key=lambda s: s["start"])
+
+
+def jql_filtro(cfg: dict, client: JiraClient) -> tuple[str, str]:
+    """(JQL, origin) of the extraction filter: the JQL of the settings, or the JQL saved in the Jira
+    filter (asked to Jira). Raises if there is no filter or Jira cannot give its JQL."""
+    j = cfg.get("jira", {})
+    if (j.get("jql") or "").strip():
+        return j["jql"].strip(), "JQL in the settings"
+    fid = parse_filter_id(j.get("filtro_id", ""))
+    if not fid:
+        raise ValueError("Set a filter or a JQL (Extraction → Filter).")
+    info = client.filter_info(fid)
+    if not info.get("jql"):
+        raise ValueError(f"Jira did not return the JQL of filter {fid}.")
+    return info["jql"], f"filter {fid} · {info.get('name', '')}".strip(" ·")
+
+
+def jql_reconstruccion(cfg: dict, client: JiraClient, grupo: list[dict], log=print) -> tuple[str, bool]:
+    """JQL to rebuild: the filter's JQL with its Sprint condition (openSprints(), {sprint}...) replaced
+    by `sprint in (<ids of the group>)`. Returns (jql, uses_filter). Without the filter's JQL it
+    falls back to `sprint in (<ids>)`. reconstruccion.jql_alcance is added if set."""
+    try:
+        base, _ = jql_filtro(cfg, client)
+    except Exception as e:
+        log(f"  warning: the filter's JQL could not be read ({e}); only the sprint IDs are used "
+            "(set reconstruccion.jql_alcance to limit the tickets).")
+        base = None
+    return armar_jql_reconstruccion(cfg, base, grupo), base is not None
+
+
+def armar_jql_reconstruccion(cfg: dict, base: str | None, grupo: list[dict]) -> str:
+    """`base` (the filter's JQL, or None) with its Sprint condition replaced by the group's IDs,
+    plus reconstruccion.jql_alcance if set."""
+    clausula = f"sprint in ({', '.join(s['id'] for s in grupo)})"
+    jql = jql_reemplaza_sprint(base, clausula, cfg.get("campos", {}).get("sprint", "")) if base else clausula
+    alcance = str((cfg.get("reconstruccion", {}) or {}).get("jql_alcance", "") or "").strip()
+    if alcance:
+        jql = f"({_sin_order(jql)}) AND ({alcance})" + _order(jql)
+    return jql
+
+
+def _order(jql: str) -> str:
+    m = re.search(r"\s+order\s+by\s+.*$", jql, re.IGNORECASE | re.DOTALL)
+    return m.group(0) if m else ""
+
+
+def _sin_order(jql: str) -> str:
+    return jql[:len(jql) - len(_order(jql))]
 
 
 # ----------------------------------------------------------- 3) + 4) rebuild
@@ -351,9 +428,11 @@ def _ultimo_comentario_antes(client: JiraClient, key: str, t: pd.Timestamp) -> t
     return (f"{autor}: {texto}" if autor else texto), str(c.get("created", ""))[:19].replace("T", " ")
 
 
-def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=print) -> dict:
+def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=print,
+                modo: str | None = None, catalogo: dict | None = None) -> dict:
     """Rebuilds and saves the start (and close, if the sprint is completed) snapshots of `sprint`
-    (normalized name, e.g. "PI39.4"). Returns {"inicio": path, "cierre": path|None, ...}."""
+    (normalized name, e.g. "PI39.4"). modo: how Jira sprints are grouped (see sprints_del_grupo).
+    Returns {"inicio": path, "cierre": path|None, ...}."""
     client = client or client_from_env(cfg)
     rc = cfg.get("reconstruccion", {}) or {}
     campo = cfg.get("campos", {}).get("sprint")
@@ -363,10 +442,11 @@ def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=pr
     margen = pd.Timedelta(minutes=int(rc.get("margen_inicio_min", 0) or 0))
 
     # 2) sprint dates
-    log("Reading the sprints of the team's boards...")
-    catalogo = catalogo_sprints(cfg, client, log)
-    grupo = sorted([s for s in catalogo.values() if normaliza_sprint(s["name"], cfg) == sprint and s["start"]],
-                   key=lambda s: s["start"])
+    if catalogo is None:
+        log("Reading the sprints of the team's boards...")
+        catalogo = catalogo_sprints(cfg, client, log)
+    catalogo = dict(catalogo)  # completar_catalogo adds sprints: never touch the caller's (cached) dict
+    grupo = sprints_del_grupo(cfg, catalogo, sprint, modo)
     if not grupo:
         raise ValueError(f"No started sprint called {sprint} was found on the boards of the filter.")
     for s in grupo:
@@ -374,13 +454,14 @@ def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=pr
             f"completed {_texto_local(s['complete']) or 'not yet (active)'}")
     completo = all(s["complete"] is not None for s in grupo)
 
-    # candidate tickets: those that still have the sprint + those Jira reports as removed
-    alcance = str(rc.get("jql_alcance", "") or "").strip()
-    con_alcance = (lambda j: f"({j}) AND ({alcance})") if alcance else (lambda j: j)
+    # candidate tickets: the filter with its Sprint condition replaced by these sprints
+    # + the tickets Jira reports as removed (they no longer have the sprint: same filter, by key)
+    jql, _ = jql_reconstruccion(cfg, client, grupo, log)
+    clausula = f"sprint in ({', '.join(s['id'] for s in grupo)})"
+    log(f"JQL: {jql}")
     page = int(cfg.get("jira", {}).get("page_size", 100))
     campos = list(dict.fromkeys(requested_fields(cfg)))
-    issues = client.search(con_alcance(f"sprint in ({', '.join(s['id'] for s in grupo)})"), campos, page,
-                           progress=lambda n: log(f"  {n} tickets downloaded..."))
+    issues = client.search(jql, campos, page, progress=lambda n: log(f"  {n} tickets downloaded..."))
     removidos = set()
     for s in grupo:
         try:
@@ -390,7 +471,8 @@ def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=pr
                 "tickets removed from the sprint are only found if they still have it in their history.")
     faltan = sorted(removidos - {i["key"] for i in issues})
     for i in range(0, len(faltan), 100):
-        issues += client.search(con_alcance(f"key in ({', '.join(faltan[i:i + 100])})"), campos, page)
+        por_key = f"key in ({', '.join(faltan[i:i + 100])})"
+        issues += client.search(_sin_order(jql).replace(clausula, por_key), campos, page)
     log(f"{len(issues)} candidate tickets ({len(faltan)} of them removed from the sprint).")
 
     # status -> statusCategory, for statuses that are not mapped in the settings
