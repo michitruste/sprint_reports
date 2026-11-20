@@ -27,6 +27,9 @@ COLUMNAS = [
     "num_sprints", "bloqueado", "flagged", "bloqueado_desde", "dias_bloqueado",
     "verificando_desde", "dias_verificando", "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion",
     "created", "updated", "resolutiondate", "parent",
+    # when the ticket entered / left the sprint (Jira history): entro_sprint in every snapshot read
+    # with the history; salio_sprint only in rebuilt start snapshots (tickets taken out of the sprint)
+    "entro_sprint", "salio_sprint",
 ]
 
 
@@ -174,6 +177,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
             "updated": (fl.get("updated") or "")[:19],
             "resolutiondate": (fl.get("resolutiondate") or "")[:19],
             "parent": (fl.get("parent") or {}).get("key", ""),
+            "entro_sprint": "", "salio_sprint": "",
         })
     df = pd.DataFrame(rows, columns=[c for c in COLUMNAS if c not in ("sprint", "snapshot_tipo", "snapshot_ts")])
     return df
@@ -415,7 +419,7 @@ def load_snapshot(path: str | Path) -> pd.DataFrame:
     # old snapshots have story_points: no longer used
     df = df.drop(columns=["story_points"], errors="ignore")
     df["num_sprints"] = pd.to_numeric(df["num_sprints"], errors="coerce").fillna(0).astype(int)
-    for c in ("verificando_desde", "dias_verificando"):  # snapshots older than the Verifying page
+    for c in ("verificando_desde", "dias_verificando", "entro_sprint", "salio_sprint"):  # older snapshots
         if c not in df:
             df[c] = ""
     for c in ("dias_bloqueado", "dias_verificando"):

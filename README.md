@@ -102,6 +102,10 @@ removes the first sprint from its Sprint field. That is why every extraction als
 history (changelog) and adds the sprints the ticket was in while they were active, so it still counts as
 carry-in. It costs one extra Jira call per ticket; turn it off with `reconstruccion.carry_in_con_historial: false`
 (then only the Sprint field is used). If the boards' sprints cannot be read, the extraction carries on with the field.
+The same history gives `entered_sprint` (when each ticket entered the current sprint). In the report's **Detail**
+tab, added tickets also show how many hours after the start they entered, with a summary (within 1 h / 24 h /
+later) to tell tickets loaded right after the start (raise `margen_inicio_min`) from real added scope; for rebuilt
+sprints, removed tickets show when they left and how many left in the last 24 h before closing.
 
 ### Rebuild a sprint from the Jira history
 
@@ -131,6 +135,8 @@ How it works:
    removed and carry over then come out as usual.
 4. **State at each date:** status, assignee, Flagged and labels are the last change before that date.
    Blocked since and the last comment are also taken up to that date.
+5. **Entry / exit:** each ticket keeps when it entered the sprint and, if it was taken out before the sprint
+   was completed, when it left (`entered_sprint`, `left_sprint`).
 
 Notes:
 - Tickets removed from the sprint no longer have it in their field: they are added from Jira's sprint report
@@ -167,7 +173,7 @@ Every extraction regenerates `data/powerbi/`:
 | File | Content |
 |---|---|
 | `sprint_summary.csv` | 1 row per sprint with every metric and formula (trends); `start_source`/`end_source` = snapshot or changelog |
-| `ticket_detail.csv` | Every ticket of the sprint: category at start/close and outcome |
+| `ticket_detail.csv` | Every ticket of the sprint: category at start/close, outcome, `entered_sprint`, `entered_hours_after_start` (added tickets) and `left_sprint` (removed tickets, rebuilt sprints) |
 | `blockers.csv` | Blockers at the close of each sprint |
 | `verifying.csv` | Tickets in verification (Verifying) at the close of each sprint |
 | `carry_over.csv` | Carry over of each sprint with its reason |

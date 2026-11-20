@@ -132,6 +132,18 @@ def en_sprint(periodos: list[dict], sprint_id: str, t: pd.Timestamp) -> bool:
                and (p["hasta"] is None or p["hasta"] > t) for p in periodos)
 
 
+def periodo_en(periodos: list[dict], ids: set[str], t: pd.Timestamp) -> dict | None:
+    """The stay in any of the sprints `ids` that includes moment t (the latest one if several)."""
+    dentro = [p for p in periodos if p["id"] in ids
+              and (p["desde"] is None or p["desde"] <= t) and (p["hasta"] is None or p["hasta"] > t)]
+    return max(dentro, key=lambda p: p["desde"] or pd.Timestamp.min.tz_localize("UTC")) if dentro else None
+
+
+def _fecha_txt(t: pd.Timestamp | None) -> str:
+    """UTC Timestamp -> local "YYYY-MM-DD HH:MM:SS" (empty if unknown)."""
+    return _local(t).strftime("%Y-%m-%d %H:%M:%S") if t is not None else ""
+
+
 def estuvo_activo(periodos: list[dict], sprint: dict) -> bool:
     """The ticket was in the sprint at some moment while the sprint was active."""
     ini, fin = sprint.get("start"), sprint.get("complete")
@@ -357,6 +369,13 @@ def _fila_en(base: dict, hist: list[dict], periodos: list[dict], t: pd.Timestamp
         "ultimo_comentario": "", "fecha_ultimo_comentario": "",
         "updated": "", "resolutiondate": base["resolutiondate"] if (ts(base["resolutiondate"]) or t) <= t else "",
     })
+    # when it entered this sprint (the stay that includes t) and, if it was taken out before the
+    # sprint was completed, when it left
+    p = periodo_en(periodos, {sprint_actual["id"]}, t)
+    fin = sprint_actual.get("complete")
+    fila["entro_sprint"] = _fecha_txt(p["desde"]) if p else ""
+    fila["salio_sprint"] = _fecha_txt(p["hasta"]) if p and p["hasta"] is not None and (fin is None or p["hasta"] <= fin) \
+        else ""
     if fila["bloqueado"]:
         antes = [h for h in hist if (ts(h.get("created")) or t) <= t]
         desde = _blocked_since(antes, cfg)
@@ -410,6 +429,8 @@ def sprints_desde_historial(cfg: dict, client: JiraClient, issues: list[dict], d
         nombres += [x for x in del_campo if x not in nombres]
         df.at[idx, "sprints"] = "; ".join(nombres)
         df.at[idx, "num_sprints"] = len(nombres)
+        p = periodo_en(periodos, actual, corte)  # when it entered the current sprint
+        df.at[idx, "entro_sprint"] = _fecha_txt(p["desde"]) if p else ""
     if agregados:
         log(f"  {agregados} ticket(s) had previous sprints that are no longer in their Sprint field.")
     return historiales

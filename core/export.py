@@ -8,7 +8,7 @@ from datetime import datetime
 import pandas as pd
 
 from .config import data_dir, data_root, list_teams, load_raw_config, normaliza_sprint
-from .metrics import (GRP_COMMITTED, GRP_ADDED, SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO,
+from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES,
                       SEGMENTOS, build_report, detail_table, format_value, history)
 from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, opciones_sprint
 
@@ -20,6 +20,7 @@ SNAPSHOT_COLUMNS = {
     "verificando_desde": "verifying_since", "dias_verificando": "days_verifying", "ultimo_comentario": "last_comment",
     "fecha_ultimo_comentario": "last_comment_date", "razon_bloqueo": "block_reason",
     "equipo_responsable": "owning_team", "proxima_accion": "next_action",
+    "entro_sprint": "entered_sprint", "salio_sprint": "left_sprint",
 }
 # Power BI files that had Spanish names in earlier versions (removed so they don't go stale)
 LEGACY_FILES = ["resumen_sprints.csv", "detalle_tickets.csv"]
@@ -194,8 +195,10 @@ def _bars(rows: list[tuple[str, list[float]]], series: list[str], unit="tickets"
     return "<div class='bars'>" + "".join(out) + "</div>"
 
 
-def _stack(comp: pd.DataFrame, corchetes: bool = True) -> str:
-    """Stacked bars (HTML/CSS) of committed and added scope, on one shared scale."""
+def _stack(comp: pd.DataFrame, corchetes: bool = True, s: dict | None = None, meta=None) -> str:
+    """Stacked bars (HTML/CSS) of committed and added scope (status category at close), on one shared
+    scale. Segments too thin to print their number are listed after the bar. On the committed bar:
+    Engineering done band above, committed carry over band below, shared stretch outlined."""
     grupos = [g for g in (GRP_COMMITTED, GRP_ADDED) if comp.loc[comp["grupo"] == g, "tickets"].sum() > 0]
     if not grupos:
         return "<p class='muted'>No tickets.</p>"
@@ -212,16 +215,28 @@ def _stack(comp: pd.DataFrame, corchetes: bool = True) -> str:
             f"color:{SEG_COLORES[sg][1]}' title='{html.escape(g)} · {html.escape(sg)}: {int(c[sg])} tickets "
             f"({c[sg] / tot[g]:.0%})'>{int(c[sg]) if c[sg] / escala >= 0.04 else ''}</div>"
             for sg in usados if c[sg] > 0)
-        extra = ""
-        if corchetes and g == GRP_COMMITTED:
+        chicos = [f"{sg} {int(c[sg])}" for sg in usados if 0 < c[sg] / escala < 0.04]
+        extra = f"<div class='muted brk'>+ {html.escape(' · '.join(chicos))}</div>" if chicos else ""
+        arriba = abajo = ""
+        if corchetes and g == GRP_COMMITTED and s:
             n = tot[g]
-            ent, eng = int(c[SEG_ENTREGADO]), int(c[SEG_ENTREGADO] + c[SEG_INGENIERIA])
-            carry = n - int(c[SEG_REMOVIDO]) - ent
-            extra = (f"<div class='muted brk'>Engineering done: <b>{eng}</b> ({eng / n:.0%}) = Delivered + In verification/acceptance"
-                     f" · Committed carry over: <b>{carry}</b> ({carry / n:.0%})</div>")
-        filas.append(f"<div class='srow'><div class='lbl'>{html.escape(g)} · {tot[g]}</div><div>"
-                     f"<div class='stack' style='width:{tot[g] / escala * 100:.1f}%'>{bloques}</div>{extra}</div></div>")
-    return f"<div class='legend'>{legend}</div>" + "".join(filas)
+            ent, eng, carry = int(s["delivered"]), int(s["engineering_done"]), int(s["carry_over_committed"])
+            if eng:
+                arriba = (f"<div class='band up' style='width:{eng / n * 100:.2f}%;background:{COLOR_ENG}'>"
+                          f"<span style='color:{COLOR_ENG}'>Engineering done {eng} · {eng / n:.0%}"
+                          + (f" (target {meta:.0%})" if meta else "") + "</span></div>")
+            if carry:
+                abajo = (f"<div class='band down' style='margin-left:{ent / n * 100:.2f}%;width:{carry / n * 100:.2f}%;"
+                         f"background:{COLOR_CARRY}'><span style='color:{COLOR_CARRY}'>Committed carry over {carry}"
+                         f" · {carry / n:.0%}</span></div>")
+            if eng > ent and carry:  # Verifying counts in both: outline it
+                bloques += (f"<div class='ovl' style='left:{ent / n * 100:.2f}%;width:{(eng - ent) / n * 100:.2f}%'"
+                            f" title='Counts in Engineering done and in carry over'></div>")
+        alto = " style='padding-top:32px'" if arriba else ""  # label level with the bar, below the band
+        filas.append(f"<div class='srow'><div class='lbl'{alto}>{html.escape(g)} · {tot[g]}</div>"
+                     f"<div><div style='width:{tot[g] / escala * 100:.1f}%'>{arriba}<div class='stack'>{bloques}</div>"
+                     f"{abajo}</div>{extra}</div></div>")
+    return "".join(filas) + f"<div class='legend'>{legend}</div>"
 
 
 def to_html(rep: dict, cfg: dict) -> str:
@@ -320,12 +335,17 @@ th{{font-weight:600;color:var(--ink2);position:sticky;top:0;background:var(--car
 .bars .lbl{{font-size:13px;color:var(--ink2);text-align:right}}
 .bar{{display:flex;align-items:center;gap:6px;height:16px;margin:2px 0}}
 .bar .fill{{height:12px;border-radius:0 4px 4px 0;min-width:2px}}.bar span{{font-size:12px;color:var(--ink2)}}
-.legend{{display:flex;gap:14px;font-size:12px;color:var(--ink2);margin-bottom:6px}}
+.legend{{display:flex;gap:14px;font-size:12px;color:var(--ink2);margin:8px 0 6px}}
 .legend i{{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}}
 .legend{{flex-wrap:wrap}}
 .srow{{display:grid;grid-template-columns:150px 1fr;gap:10px;align-items:start;margin:10px 0}}
 .srow .lbl{{font-size:13px;color:var(--ink2);text-align:right;line-height:28px}}
-.stack{{display:flex;height:28px;min-width:2px}}
+.stack{{display:flex;height:28px;min-width:2px;position:relative}}
+.band{{height:5px;border-radius:3px;position:relative}}
+.band span{{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:13px;font-weight:600}}
+.band.up{{margin:24px 0 3px}} .band.up span{{bottom:8px}}
+.band.down{{margin:3px 0 26px}} .band.down span{{top:8px}}
+.ovl{{position:absolute;top:-2px;bottom:-2px;border:1.5px dotted #888;border-radius:4px;box-sizing:border-box}}
 .seg{{flex:none;border-radius:4px;border-right:2px solid var(--bg);display:flex;align-items:center;padding-left:6px;
 font-size:12px;font-weight:600;white-space:nowrap}}
 .seg:last-child{{border-right:0}}
@@ -340,7 +360,7 @@ Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
 <h2>1 · Sprint Summary</h2>
 <div class="kpis">{kpis}</div>
 <h3 class="muted" style="font-size:14px;margin-top:18px">{html.escape(titulo_comp)}</h3>
-{_stack(rep['composicion'], corchetes=not sin)}
+{_stack(rep['composicion'], corchetes=not sin, s=s, meta=m.get('meta_ingenieria'))}
 <table style="max-width:520px"><thead><tr><th>Formula</th><th>Value</th></tr></thead><tbody>{extra}</tbody></table>
 
 <h2>2 · Breakdown by status</h2>

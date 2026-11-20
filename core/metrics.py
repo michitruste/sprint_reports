@@ -32,24 +32,30 @@ from .snapshots import CAT_VERIFYING, opciones_sprint
 VARIABLES = ["committed", "delivered", "engineering_done", "carry_over", "carry_over_committed",
              "added", "added_delivered", "removed", "blocked", "blocked_start", "verifying", "verifying_start", "total_end", "carry_in"]
 
-# Segments of the "Commitment vs outcome" chart (in this order, most to least advanced).
-SEG_ENTREGADO = "Delivered"
-SEG_INGENIERIA = "In verification / acceptance"   # categorias_ingenieria that are not Done
-SEG_EN_PROGRESO = "In progress"
-SEG_SIN_INICIAR = "Not started"
+# Segments of the "Commitment vs outcome" chart: the status category of each ticket at close,
+# most to least advanced (the same categories as page 2), plus Removed.
+SEG_DONE = "Done"
+SEG_RFA = "Ready for Acceptance"
+SEG_VERIFYING = "Verifying"
+SEG_EN_PROGRESO = "In Progress"
+SEG_SIN_INICIAR = "To Do"
 SEG_BLOQUEADO = "Blocked"
 SEG_REMOVIDO = "Removed from sprint"
-SEGMENTOS = [SEG_ENTREGADO, SEG_INGENIERIA, SEG_EN_PROGRESO, SEG_SIN_INICIAR, SEG_BLOQUEADO, SEG_REMOVIDO]
+SEGMENTOS = [SEG_DONE, SEG_RFA, SEG_VERIFYING, SEG_EN_PROGRESO, SEG_SIN_INICIAR, SEG_BLOQUEADO, SEG_REMOVIDO]
 # progress = one blue, dark (most advanced) to light; blocked = alert red; removed = gray.
 # (fill color, color of the number inside the block)
 SEG_COLORES = {
-    SEG_ENTREGADO: ("#184f95", "#ffffff"),
-    SEG_INGENIERIA: ("#2a78d6", "#ffffff"),
-    SEG_EN_PROGRESO: ("#5598e7", "#0b0b0b"),
-    SEG_SIN_INICIAR: ("#86b6ef", "#0b0b0b"),
+    SEG_DONE: ("#184f95", "#ffffff"),
+    SEG_RFA: ("#2a6bc0", "#ffffff"),
+    SEG_VERIFYING: ("#4a8ee0", "#ffffff"),
+    SEG_EN_PROGRESO: ("#86b6ef", "#0b0b0b"),
+    SEG_SIN_INICIAR: ("#c6dcf7", "#0b0b0b"),
     SEG_BLOQUEADO: ("#d03b3b", "#ffffff"),
     SEG_REMOVIDO: ("#a3a29c", "#0b0b0b"),
 }
+
+# Bands over the committed bar: Engineering done (above) / committed carry over (below)
+COLOR_ENG, COLOR_CARRY = "#0f8a6a", "#d9822b"
 
 # Groups of the stacked chart
 GRP_COMMITTED, GRP_ADDED = "Committed", "Added"
@@ -69,6 +75,8 @@ DETAIL_COLUMNS = {
     "assignee": "assignee", "categoria_ini": "category_start", "categoria_fin": "category_end",
     "resultado": "outcome", "en_inicio": "in_start", "en_cierre": "in_end",
     "bloqueado_fin": "blocked_end", "num_sprints": "num_sprints", "sprints_carried": "sprints_carried",
+    "entro_sprint": "entered_sprint", "horas_tras_inicio": "entered_hours_after_start",
+    "salio_sprint": "left_sprint",
 }
 
 
@@ -171,7 +179,8 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     e = _filtra(end, cfg)
     cols = ["key", "summary", "issue_type", "status", "categoria", "assignee", "reporter", "sprints",
             "componente", "num_sprints", "bloqueado", "bloqueado_desde", "dias_bloqueado",
-            "verificando_desde", "dias_verificando", "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority"]
+            "verificando_desde", "dias_verificando", "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority",
+            "entro_sprint", "salio_sprint"]
     s = s[[c for c in cols if c in s.columns]].add_suffix("_ini").rename(columns={"key_ini": "key"})
     e = e[[c for c in cols if c in e.columns]].add_suffix("_fin").rename(columns={"key_fin": "key"})
     d = s.merge(e, on="key", how="outer", indicator=True)
@@ -188,6 +197,17 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
             d[c] = ""
     d["bloqueado_ini"] = d["bloqueado_ini"].fillna(False).astype(bool)
     d["bloqueado_fin"] = d["bloqueado_fin"].fillna(False).astype(bool)
+
+    # when the ticket entered / left the sprint (Jira history; empty in snapshots without it).
+    # Entered: from the close snapshot if it is there (added tickets), else from the start one.
+    # Left: from the start snapshot (only rebuilt snapshots know it: tickets taken out of the sprint).
+    texto = lambda c: d[c].fillna("").astype(str) if c in d else pd.Series("", index=d.index)
+    d["entro_sprint"] = texto("entro_sprint_fin").where(d["en_cierre"], texto("entro_sprint_ini"))
+    d["salio_sprint"] = texto("salio_sprint_ini").where(~d["en_cierre"], "")
+    t0 = pd.to_datetime(start["snapshot_ts"].iloc[0], errors="coerce") if "snapshot_ts" in start and len(start) \
+        else pd.NaT
+    horas = (pd.to_datetime(d["entro_sprint"].replace("", None), errors="coerce") - t0).dt.total_seconds() / 3600
+    d["horas_tras_inicio"] = horas.round(1).where(d["en_cierre"] & ~d["en_inicio"])  # added tickets only
 
     cat_fin = d["categoria_fin"].fillna("")
     d["f_committed"] = d["en_inicio"]
@@ -222,18 +242,18 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
         return "Carry over"
     d["resultado"] = d.apply(resultado, axis=1)
 
-    # one segment per ticket -> the parts add up exactly to the total (stacked chart)
+    # one segment per ticket -> the parts add up exactly to the total (stacked chart).
+    # Segment = category at close; a flagged ticket that is not delivered / in engineering is Blocked;
+    # categories added in the settings (e.g. Code Review) count as In Progress.
     def segmento(r):
         if not r["en_cierre"]:
             return SEG_REMOVIDO
         cat = r["categoria_fin"]
-        if cat in entregado:
-            return SEG_ENTREGADO
-        if cat in ingenieria:
-            return SEG_INGENIERIA
-        if r["bloqueado_fin"]:
+        if cat in (SEG_DONE, SEG_RFA, SEG_VERIFYING) or cat in entregado or cat in ingenieria:
+            return cat if cat in SEGMENTOS else SEG_EN_PROGRESO
+        if r["bloqueado_fin"] or cat == SEG_BLOQUEADO:
             return SEG_BLOQUEADO
-        return SEG_SIN_INICIAR if cat == "To Do" else SEG_EN_PROGRESO
+        return SEG_SIN_INICIAR if cat == SEG_SIN_INICIAR else SEG_EN_PROGRESO
     d["segmento"] = d.apply(segmento, axis=1)
     return d
 

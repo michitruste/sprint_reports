@@ -19,7 +19,7 @@ from core.config import (build_jql, create_team, data_root, default_team, delete
                          save_env, save_raw_config, set_default_team, uses_components, data_dir, BASE_DIR,
                          PATRON_SPRINT_DEFAULT)
 from core.export import export_powerbi, to_excel, to_html
-from core.metrics import (GRP_ADDED, GRP_COMMITTED, SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO,
+from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, SEG_COLORES, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
 from core.reconstruct import (MODOS_GRUPO, armar_jql_reconstruccion, catalogo_sprints, jql_filtro, reconstruir,
                               sprints_del_grupo, sprints_reconstruibles)
@@ -96,12 +96,12 @@ def _surface() -> str:
         return "#ffffff"
 
 
-def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True):
-    """Stacked bar: committed (and added) scope split by how each ticket ended.
+def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True, s: dict | None = None):
+    """Stacked bar: committed (and added) scope split by the status category of each ticket at close.
 
     Shows that Delivered and Engineering done are *parts* of Committed, not separate bars.
-    Brackets: above, Engineering done (Delivered + In verification/acceptance);
-    below, Carry over (everything still in the sprint without Done).
+    Brackets (with the summary `s`): above, Engineering done; below, committed carry over.
+    Segments too thin to read are listed at the end of their bar.
     """
     grupos = [g for g in (GRP_COMMITTED, GRP_ADDED) if comp.loc[comp["grupo"] == g, "tickets"].sum() > 0]
     if not grupos:
@@ -111,6 +111,8 @@ def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True):
     ylab = {g: f"{g} · {tot[g]}" for g in grupos}
     superficie = _surface()
 
+    escala = max(tot.values())
+    delgado = lambda v: 0 < v < escala * 0.035  # too thin to see or to print its number
     fig = go.Figure()
     for sg in SEGMENTOS:
         vals = [int(comp.loc[(comp["grupo"] == g) & (comp["segmento"] == sg), "tickets"].sum()) for g in grupos]
@@ -120,36 +122,55 @@ def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True):
         share = [v / tot[g] if tot[g] else 0 for v, g in zip(vals, grupos)]
         fig.add_bar(
             name=sg, y=[ylab[g] for g in grupos], x=vals, orientation="h",
-            marker=dict(color=fondo, line=dict(color=superficie, width=2)),
-            text=[str(v) if v else "" for v in vals], textposition="inside", insidetextanchor="start",
-            textfont=dict(color=tinta, size=13), customdata=[[f"{p:.0%}"] for p in share],
+            marker=dict(color=fondo, line=dict(color=superficie, width=1)),
+            text=[str(v) if v and not delgado(v) else "" for v in vals], textposition="inside",
+            insidetextanchor="start", textfont=dict(color=tinta, size=13), customdata=[[f"{p:.0%}"] for p in share],
             hovertemplate=f"%{{y}}<br><b>{sg}</b>: %{{x}} tickets (%{{customdata[0]}})<extra></extra>")
+    # thin segments: listed after the bar so a single ticket is never invisible
+    for g in grupos:
+        c = comp[comp["grupo"] == g].set_index("segmento")["tickets"]
+        chicos = [f"{sg} {int(c[sg])}" for sg in SEGMENTOS if delgado(int(c[sg]))]
+        if chicos:
+            fig.add_annotation(x=tot[g], y=ylab[g], xref="x", yref="y", xanchor="left", xshift=6, showarrow=False,
+                               text="+ " + " · ".join(chicos), font=dict(size=12, color="rgba(128,128,128,.95)"))
 
-    # brackets over the committed bar (row 0 of the axis)
-    if corchetes and GRP_COMMITTED in grupos:
-        c = comp[comp["grupo"] == GRP_COMMITTED].set_index("segmento")["tickets"]
-        entregado, eng = int(c[SEG_ENTREGADO]), int(c[SEG_ENTREGADO] + c[SEG_INGENIERIA])
-        carry_fin = int(tot[GRP_COMMITTED] - c[SEG_REMOVIDO])
-        tinta_eje = "rgba(128,128,128,.9)"
+    # bands over the committed bar (row 0 of the axis): Engineering done above (green),
+    # committed carry over below (orange); the stretch they share (Verifying) is outlined
+    bargap = 0.5 if len(grupos) > 1 else 0.6
+    medio = (1 - bargap) / 2  # half the bar thickness, in axis units
+    if corchetes and GRP_COMMITTED in grupos and s:
+        entregado, eng = int(s["delivered"]), int(s["engineering_done"])
+        carry = int(s["carry_over_committed"])
+        n = tot[GRP_COMMITTED]
+        meta = (cfg.get("metricas", {}) or {}).get("meta_ingenieria")
 
-        def corchete(x0, x1, y, dy, texto):
+        def banda(x0, x1, arriba, color, texto):
             if x1 <= x0:
                 return
-            fig.add_shape(type="path", xref="x", yref="y", line=dict(color=tinta_eje, width=1.5),
-                          path=f"M {x0},{y + dy} L {x0},{y} L {x1},{y} L {x1},{y + dy}")
-            fig.add_annotation(x=(x0 + x1) / 2, y=y, xref="x", yref="y", text=texto, showarrow=False,
-                               yshift=11 if dy > 0 else -11, font=dict(size=12, color=tinta_eje))
-        n = tot[GRP_COMMITTED]
-        corchete(0, eng, -0.36, 0.08, f"Engineering done · {eng} ({eng / n:.0%})")
-        corchete(entregado, carry_fin, 0.36, -0.08,
-                 f"Committed carry over · {carry_fin - entregado} ({(carry_fin - entregado) / n:.0%})")
+            y0, y1 = (-(medio + 0.09), -(medio + 0.04)) if arriba else (medio + 0.04, medio + 0.09)
+            fig.add_shape(type="rect", xref="x", yref="y", x0=x0, x1=x1, y0=y0, y1=y1, fillcolor=color,
+                          line=dict(width=0), layer="above")
+            fig.add_annotation(x=(x0 + x1) / 2, y=-(medio + 0.11) if arriba else medio + 0.11, xref="x", yref="y",
+                               text=texto, showarrow=False, yanchor="bottom" if arriba else "top",
+                               font=dict(size=15, color=color))
+        banda(0, eng, True, COLOR_ENG, f"<b>Engineering done {eng}</b> · {eng / n:.0%}"
+              + (f" (target {meta:.0%})" if meta else ""))
+        banda(entregado, entregado + carry, False, COLOR_CARRY, f"<b>Committed carry over {carry}</b> · {carry / n:.0%}")
+        if eng > entregado and carry:  # Verifying counts in both: outline it
+            fig.add_shape(type="rect", xref="x", yref="y", x0=entregado, x1=eng, y0=-medio, y1=medio,
+                          line=dict(color="rgba(128,128,128,.95)", width=1.5, dash="dot"), layer="above")
 
-    fig.update_layout(barmode="stack", bargap=0.5 if len(grupos) > 1 else 0.6,
-                      height=200 + 90 * len(grupos), margin=dict(l=10, r=20, t=30, b=10),
-                      legend=dict(orientation="h", y=-0.22, yanchor="top", x=0, traceorder="normal"),
+    fig.update_layout(barmode="stack", bargap=bargap,
+                      height=240 + 90 * len(grupos), margin=dict(l=10, r=20, t=40, b=90),
+                      # legend fixed under the chart (never over the bars) and not clickable: every
+                      # status is always shown
+                      legend=dict(orientation="h", yref="container", y=0.02, yanchor="bottom", x=0,
+                                  traceorder="normal", itemclick=False, itemdoubleclick=False),
                       plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)",
                       uniformtext=dict(minsize=11, mode="hide"))
-    fig.update_xaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, title_text="tickets")
+    hay_chicos = any(a.xanchor == "left" for a in fig.layout.annotations)
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, title_text="tickets",
+                     range=[0, escala * 1.3] if hay_chicos else None)  # room for the thin-segment labels
     fig.update_yaxes(autorange="reversed", showgrid=False)
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
@@ -179,7 +200,7 @@ if st.session_state.get("_equipo_prev") not in (None, equipo):
         st.session_state.pop(k, None)
 st.session_state["_equipo_prev"] = equipo
 cfg = load_config(equipo)
-seccion = st.sidebar.radio("Section", [":material/bar_chart: Report", ":material/cloud_download: Extraction", ":material/settings: Settings", ":material/help: Help"],
+seccion = st.sidebar.radio("Section", [":material/bar_chart: Report", ":material/cloud_download: Extraction", ":material/settings: Settings"],
                            label_visibility="collapsed")
 st.sidebar.divider()
 st.sidebar.caption((":green[:material/check_circle:] Credentials configured" if env_ok()
@@ -266,32 +287,53 @@ def pagina_reporte():
 
     # ---------------------------------------------------------------- 1
     with tabs["Sprint Summary"]:
-        def resultado(col, label, value, delta=None):  # tile that depends on the close snapshot
+        def resultado(col, label, value, delta=None, help=None):  # tile that depends on the close snapshot
             if sin_cierre:
-                col.metric(label, "—", AL_CIERRE, delta_color="off", delta_arrow="off")
+                col.metric(label, "—", AL_CIERRE, delta_color="off", delta_arrow="off", help=help)
             else:
-                col.metric(label, value, delta)
+                col.metric(label, value, delta, help=help)
+        ent = " + ".join(m.get("categorias_entregado", ["Done"]))
+        ing = " + ".join(m.get("categorias_ingenieria", ["Done"]))
+        excl = ", ".join(m.get("tipos_excluidos", [])) or "none"
         sd, er = s["say_do_ratio"], s["engineering_delivery_ratio"]
         k = st.columns(5)
-        k[0].metric("Total committed", f"{s['committed']} tickets")
+        k[0].metric("Total committed", f"{s['committed']} tickets",
+                    help="Tickets in the **start** snapshot (the commitment). Issue types left out of every "
+                         f"metric: {excl}.")
         k[1].metric("Carried-in carry over", f"{s['carry_in']} tickets",
                     f"{s['carry_in'] / s['committed']:.0%} of commitment" if s["committed"] else None,
                     delta_color="off", delta_arrow="off",
-                    help="Committed tickets that were already in previous sprints (Jira Sprint field). "
-                         "Details in tab 6 · Carry over.")
-        resultado(k[2], "Delivered", f"{s['delivered']} tickets")
+                    help="Committed tickets that were already in a previous sprint while it was active "
+                         "(Jira Sprint field + its history, so tickets moved by hand also count). "
+                         "Details in the Carry over tab.")
+        resultado(k[2], "Delivered", f"{s['delivered']} tickets",
+                  help=f"**Committed** tickets in {ent} at **close**. Tickets added during the sprint and "
+                       f"finished are not included (they are *added delivered*: {s['added_delivered']}), "
+                       "so Say/Do only measures the commitment.")
         resultado(k[3], "Say/Do ratio", pct(sd),
-                  None if sd is None else f"{(sd - m.get('meta_say_do', .8)) * 100:+.1f} pp vs target")
+                  None if sd is None else f"{(sd - m.get('meta_say_do', .8)) * 100:+.1f} pp vs target",
+                  help="Delivered ÷ Total committed. Target in Settings → Metrics & formulas.")
         resultado(k[4], "Engineering delivery ratio", pct(er),
-                  None if er is None else f"{(er - m.get('meta_ingenieria', .9)) * 100:+.1f} pp vs target")
+                  None if er is None else f"{(er - m.get('meta_ingenieria', .9)) * 100:+.1f} pp vs target",
+                  help=f"Committed tickets in {ing} at close ÷ Total committed.")
         k = st.columns(5)
-        resultado(k[0], "Carry over", f"{s['carry_over']} tickets")
-        resultado(k[1], "Added scope", f"{s['added']} tickets")
-        resultado(k[2], "Removed from sprint", f"{s['removed']} tickets")
+        resultado(k[0], "Carry over", f"{s['carry_over']} tickets",
+                  help=f"Everything in the sprint at **close** that is not in {ent} (committed and added): "
+                       f"it moves to the next sprint. From the commitment: {s['carry_over_committed']}.")
+        resultado(k[1], "Added scope", f"{s['added']} tickets",
+                  help="Tickets in the sprint at **close** that were not in it at **start**: added during the "
+                       "sprint (or after the start snapshot / sprint start).")
+        resultado(k[2], "Removed from sprint", f"{s['removed']} tickets",
+                  help="Committed at **start** but no longer in the sprint at **close**: taken out of the sprint "
+                       "(e.g. moved by hand to the next sprint before closing) or no longer matching the filter. "
+                       "They do not count as carry over, but they show as carried-in in the next sprint.")
         if sin_cierre:
-            k[3].metric("Blocked at start", f"{s['blocked_start']} tickets")
+            k[3].metric("Blocked at start", f"{s['blocked_start']} tickets",
+                        help="Blocked status category, Flagged, or a blocking label.")
         else:
-            k[3].metric("Blocked", f"{s['blocked']} tickets", f"{s['blocked_start']} at start", delta_color="off")
+            k[3].metric("Blocked", f"{s['blocked']} tickets", f"{s['blocked_start']} at start", delta_color="off",
+                        help="At close: Blocked status category, Flagged, or a blocking label "
+                             "(Settings → Statuses).")
 
         a, b = st.columns([3, 2])
         with a:
@@ -300,9 +342,14 @@ def pagina_reporte():
                 st.caption("How the commitment starts. The outcome will show with the close snapshot.")
             else:
                 st.subheader("Commitment vs outcome")
-                st.caption("Each bar is the total; the blocks show how "
-                           + ("each ticket is doing to date." if intermedio else "each ticket ended at close."))
-            compromiso_chart(rep["composicion"], corchetes=not sin_cierre)
+                st.caption("Each bar is the total; the blocks show the status category of each ticket "
+                           + ("to date." if intermedio else "at close.")
+                           + " Blocked = flagged or in the Blocked category (and not yet in verification). "
+                             "Very small blocks are listed at the end of their bar.",
+                           help="**Committed** = tickets in the start snapshot. **Added** = in the sprint at close "
+                                "but not at start. **Removed from sprint** = committed but no longer in the sprint "
+                                "at close.")
+            compromiso_chart(rep["composicion"], corchetes=not sin_cierre, s=s)
         with b:
             st.subheader("Formulas")
             ftab = pd.DataFrame([{"Metric": f["nombre"], "Value": f["texto"],
@@ -343,10 +390,12 @@ def pagina_reporte():
     with tabs["Blockers"]:
         bl = rep["blockers"]
         k = st.columns(4)
-        k[0].metric("Blocked tickets", len(bl))
+        k[0].metric("Blocked tickets", len(bl),
+                    help="At close: Blocked status category, Flagged, or a blocking label (Settings → Statuses).")
         k[1].metric("Blocked at start", s["blocked_start"])
         dias = pd.to_numeric(bl["Days blocked"], errors="coerce") if len(bl) else pd.Series(dtype=float)
-        k[2].metric("Average days blocked", f"{dias.mean():.1f}" if dias.notna().any() else "—")
+        k[2].metric("Average days blocked", f"{dias.mean():.1f}" if dias.notna().any() else "—",
+                    help="Days since the ticket last became blocked (status, flag or label), from the Jira history.")
         k[3].metric("Max days blocked", f"{dias.max():.0f}" if dias.notna().any() else "—")
         if bl.empty:
             st.success("No blockers in this snapshot", icon=":material/check_circle:")
@@ -371,7 +420,9 @@ def pagina_reporte():
     with tabs["Verifying"]:
         vf = rep["verifying"]
         k = st.columns(4)
-        k[0].metric("Tickets in verifying", len(vf))
+        k[0].metric("Tickets in verifying", len(vf),
+                    help="At close: status in the Verifying category. Days are counted from when the ticket "
+                         "last entered it (Jira history).")
         k[1].metric("In verifying at start", s["verifying_start"])
         dias = pd.to_numeric(vf["Days in verifying"], errors="coerce") if len(vf) else pd.Series(dtype=float)
         k[2].metric("Average days in verifying", f"{dias.mean():.1f}" if dias.notna().any() else "—")
@@ -407,8 +458,37 @@ def pagina_reporte():
     # --------------------------------------------------------------- detail
     with tabs["detail"]:
         d = detail_table(rep["detalle"])
+        # entry / exit of the sprint: helps tell real added scope from tickets loaded right after the
+        # start, and removed tickets from unfinished work moved by hand right before closing
+        horas = pd.to_numeric(d["entered_hours_after_start"], errors="coerce")
+        if horas.notna().any():
+            st.caption(f"**Added** tickets that entered the sprint within 1 h of the start: **{int((horas <= 1).sum())}** · "
+                       f"within 24 h: **{int((horas <= 24).sum())}** · later: **{int((horas > 24).sum())}** "
+                       f"(of {int(horas.notna().sum())} with a known date).",
+                       help="If many added tickets entered right after the start, they were probably part of the "
+                            "planning: raise `margen_inicio_min` (Settings → Advanced YAML, section reconstruccion) "
+                            "and rebuild the sprint so they count as committed.")
+        salida = pd.to_datetime(d["left_sprint"].replace("", None), errors="coerce")
+        t_fin = pd.to_datetime(s["cierre_ts"], errors="coerce")
+        if salida.notna().any() and pd.notna(t_fin):
+            antes = (t_fin - salida).dt.total_seconds() / 3600
+            st.caption(f"**Removed** tickets that left the sprint in the last 24 h before closing: "
+                       f"**{int((antes <= 24).sum())}** (of {int(salida.notna().sum())} with a known date).",
+                       help="Unfinished tickets moved by hand to the next sprint just before closing count as "
+                            "Removed here (not carry over) and as carried-in in the next sprint.")
         filtro = st.multiselect("Outcome", sorted(d["outcome"].unique()), default=sorted(d["outcome"].unique()))
-        st.dataframe(d[d["outcome"].isin(filtro)], hide_index=True, use_container_width=True)
+        st.dataframe(d[d["outcome"].isin(filtro)], hide_index=True, use_container_width=True,
+                     column_config={
+                         "entered_sprint": st.column_config.TextColumn(
+                             "entered_sprint", help="When the ticket entered the sprint (Jira history). Empty in "
+                                                    "snapshots taken without the history."),
+                         "entered_hours_after_start": st.column_config.NumberColumn(
+                             "entered_hours_after_start", format="%.1f h",
+                             help="Added tickets: hours between the start snapshot and their entry into the sprint."),
+                         "left_sprint": st.column_config.TextColumn(
+                             "left_sprint", help="When the ticket was taken out of the sprint before it was "
+                                                 "completed (rebuilt sprints only)."),
+                     })
 
 
 def componentes_tab(comp: pd.DataFrame, sin_cierre: bool):
@@ -440,9 +520,12 @@ def carry_in_tabla(ci: pd.DataFrame, s: dict):
     """Committed tickets that were already in previous sprints (blocker-style table)."""
     k = st.columns(4)
     k[0].metric("Carried-in carry over", f"{len(ci)} tickets",
-                help="Committed tickets that were already in another sprint (according to the Jira Sprint field).")
+                help="Committed tickets that were already in a previous sprint while it was active "
+                     "(Jira Sprint field + its history). Includes tickets removed by hand from the previous "
+                     "sprint and tickets that were delivered there but stayed open (e.g. Ready for Acceptance).")
     k[1].metric("% of commitment", pct(len(ci) / s["committed"]) if s["committed"] else "—")
-    k[2].metric("Carried 3+ sprints", int((ci["Sprints carried"] >= 3).sum()) if len(ci) else 0)
+    k[2].metric("Carried 3+ sprints", int((ci["Sprints carried"] >= 3).sum()) if len(ci) else 0,
+                help="Sprints carried = this sprint + the distinct previous sprints (normalized names).")
     k[3].metric("Blocked at start", int((ci["Blocked at start"] == "Yes").sum()) if len(ci) else 0)
     if ci.empty:
         st.success("No committed ticket comes from a previous sprint", icon=":material/check_circle:")
@@ -456,8 +539,11 @@ def carry_over_tab(co: pd.DataFrame, s: dict, intermedio: bool):
     if intermedio:
         st.caption("To date (mid-sprint snapshot): tickets that are still not Done today.")
     k = st.columns(4)
-    k[0].metric("Tickets in carry over", len(co))
-    k[1].metric("From the commitment", s["carry_over_committed"])
+    k[0].metric("Tickets in carry over", len(co),
+                help="In the sprint at close and not delivered (committed + added). Tickets removed from the "
+                     "sprint before closing are not here: see Removed from sprint.")
+    k[1].metric("From the commitment", s["carry_over_committed"],
+                help="Carry over that was in the start snapshot (used by Carry over %).")
     k[2].metric("% of commitment", pct(s["carry_over_committed"] / s["committed"]) if s["committed"] else "—")
     k[3].metric("Carried 2+ sprints", int((co["Sprints carried"] > 1).sum()) if len(co) else 0)
     if co.empty:
@@ -686,8 +772,11 @@ def pagina_extraccion():
     st.subheader("Snapshot")
     c1, c2 = st.columns(2)
     tipo = c1.radio("Snapshot type", ["inicio", "cierre", "intermedio"], horizontal=True, format_func=tipo_txt,
-                    help="start = commitment (Tuesday 9:00) · close = outcome (Tuesday 17:30) · "
-                         "mid-sprint = snapshot in the middle of the sprint")
+                    help="**Weekly flow:** 1) **start** (Tuesday 9:00) = the commitment. "
+                         "2) optional **mid-sprint** snapshots to follow progress. "
+                         "3) **close** (next Tuesday 17:30) = the outcome, taken *before* closing the sprint "
+                         "in Jira if your filter uses `openSprints()`. The report compares start and close; "
+                         "the Power BI CSVs update automatically. Everything is counted in tickets.")
     with c2:
         sprint = selector_sprint()
     ir = st.button("Run extraction", icon=":material/play_arrow:", type="primary", disabled=not env_ok())
@@ -1098,33 +1187,6 @@ def equipos_tab():
 # ========================================================================
 #  HELP
 # ========================================================================
-def pagina_ayuda():
-    st.title(":material/help: How it is calculated")
-    st.markdown("""
-| Metric | Definition (default) |
-|---|---|
-| **Total committed** | Tickets in the **start** snapshot |
-| **Carried-in carry over** | Committed tickets that were already in previous sprints (Jira Sprint field) |
-| **Delivered** | Committed tickets that are *Done* at **close** |
-| **Say/Do ratio** | Delivered ÷ Committed |
-| **Engineering delivery ratio** | Committed tickets in *Done + Ready for Acceptance + Verifying* ÷ Committed |
-| **Carry over** | Everything in the sprint at close that is not *Done* |
-| **Added scope** | Tickets present at close that were not there at start |
-| **Removed** | Present at start, no longer present at close |
-| **Blocked** | At close: *Blocked* category, flag, or blocking label |
-| **Verifying** | At close: status in the *Verifying* category; days counted from when it last entered it |
-
-Everything is measured in **number of tickets**. Adjust it in :material/settings: Settings (which statuses count, formulas).
-
-**Weekly flow**
-1. Tuesday 9:00 → **start** snapshot (commitment).
-2. (Optional) **mid-sprint** snapshots for follow-up.
-3. Next Tuesday 17:30 → **close** snapshot, *before* closing the sprint in Jira
-   if your filter uses `openSprints()`.
-4. The report compares both. The Power BI CSVs update automatically.
-""")
-
-
 # ------------------------------------------------------------------ router
 {":material/bar_chart: Report": pagina_reporte, ":material/cloud_download: Extraction": pagina_extraccion,
- ":material/settings: Settings": pagina_config, ":material/help: Help": pagina_ayuda}[seccion]()
+ ":material/settings: Settings": pagina_config}[seccion]()
