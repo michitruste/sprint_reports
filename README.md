@@ -15,6 +15,9 @@ compares them and builds a 6-page report:
 Also: sprint history (with a sprint selector to compare carry over), per-ticket detail, **HTML / Excel / CSV**
 exports and CSVs ready for **Power BI**.
 
+**Several teams:** each team has its own Jira filter, components and snapshots, and is picked in the sidebar
+(see section 5).
+
 ---
 
 ## 1. Installation (one time)
@@ -45,9 +48,13 @@ In **⚙️ Settings**:
 | Statuses | **Load statuses found in the filter** and map each one to its category |
 | Components | Where Automation/Framework comes from (Components, Labels or a custom field) |
 | Metrics & formulas | What counts as Delivered / Engineering, targets and editable formulas |
-| General | Report title, team, schedule and the sprint name pattern |
+| Teams | Add teams, choose the default one, remove one (see section 5) |
+| General | Report title, team name, schedule and the sprint name pattern |
 
 The **filter** is chosen on the ⬇️ Extraction page (see section 3).
+
+Settings apply to the team selected in the sidebar: the filter, components, board IDs and team name are
+saved for that team; everything else is shared by all teams.
 
 Credentials are stored in `.env` (never in `config.yaml`). Everything else lives in `config.yaml`,
 which you can also edit by hand. The keys in `config.yaml` are kept in Spanish for compatibility with
@@ -68,7 +75,9 @@ python extract.py close     # next Tuesday 17:30
 python extract.py mid       # any time mid-sprint
 python extract.py report    # only regenerates Power BI + HTML
 python extract.py rebuild --sprint PI39.4   # rebuilds start/close from the Jira history (see below)
+python extract.py close --team payments     # only one team (several: --team qa,payments)
 ```
+Without `--team`, every team that has a filter or JQL is processed; an error in one team does not stop the others.
 The old Spanish names (`inicio`, `cierre`, `intermedio`, `reporte`) still work, so existing scheduled tasks keep running.
 
 **Filter:** on the ⬇️ Extraction page, at the top. It shows the **extraction JQL** (the JQL saved in your Jira
@@ -141,6 +150,7 @@ Notes:
   (creates 2 tasks: Tuesday 09:00 start and Tuesday 17:30 close; edit the variables at the top of the script to change day/time/weeks).
   It also removes the tasks created by older versions (`SprintReport_Inicio` / `SprintReport_Cierre`).
 - **Linux/Mac:** see `scripts/crontab.txt`.
+- Each scheduled run extracts **every team** with a filter, so new teams need no new tasks.
 - Logs in `data/logs/`. The computer must be on at that time.
 
 ## 4. Viewing the report from other computers
@@ -213,3 +223,33 @@ core/                jira_client, snapshots, reconstruct, metrics, export, demo
 scripts/             install and run, scheduling on Windows/cron
 data/                snapshots, powerbi, reports, logs (created automatically)
 ```
+
+## 5. Teams
+
+Each team is an entry in `equipos` in `config.yaml`, with what it changes over the shared settings:
+
+```yaml
+equipos:
+  qa-automation:
+    nombre: QA Automation
+    jira: {filtro_id: '12345'}
+    componentes: {valores: [Automation, Framework]}
+  payments:
+    nombre: Payments
+    jira: {jql: 'project = PAY AND sprint in openSprints()'}
+equipo_default: qa-automation
+```
+
+- **Add a team:** ⚙️ Settings → Teams → name and Jira filter (or set the filter later on ⬇️ Extraction with the
+  team selected). A new team starts with the shared settings and **without components**: its report has no
+  component page. Give it components in Settings → Components if it needs them.
+- **Per team:** filter/JQL, components, `reconstruccion.boards` / `jql_alcance`, name. Any other setting
+  (statuses, metrics, formulas…) is shared; to give one team its own value, add it under `equipos.<id>` in
+  Settings → Advanced YAML (e.g. its own `mapeo_estados`).
+- **Data:** `data/teams/<id>/` (snapshots, blocker notes, Power BI CSVs, HTML reports).
+- **Power BI:** `data/teams/<id>/powerbi/` has one team; `data/powerbi/` has every team stacked, with
+  `team_id` and `team` columns — filter or slice by `team` there, or totals will add up all teams.
+- **Link to a team's report:** `http://<computer>:8501/?team=<id>`.
+- **Upgrading from a single-team version:** the first time it runs, the old `config.yaml` becomes one team
+  (named after `app.equipo`) and `data/snapshots`, `data/reports` and `data/notas_blockers.csv` move into
+  `data/teams/<id>/`. Existing scheduled tasks keep working.

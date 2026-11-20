@@ -7,7 +7,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from .config import data_dir, normaliza_sprint
+from .config import data_dir, data_root, list_teams, load_raw_config, normaliza_sprint
 from .metrics import (GRP_COMMITTED, GRP_ADDED, SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO,
                       SEGMENTOS, build_report, detail_table, format_value, history)
 from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, opciones_sprint
@@ -37,11 +37,46 @@ def export_powerbi(cfg: dict) -> list[str]:
       verifying.csv          tickets in verification (Verifying) at the close of each sprint
       carry_over.csv         carry over of each sprint
       carried_in.csv         committed tickets that came from previous sprints
+
+    With teams, this is <carpeta_datos>/teams/<id>/powerbi, and the same files with every team stacked
+    (columns team_id, team) are rebuilt in <carpeta_datos>/powerbi.
     """
+    files = _export_powerbi_equipo(cfg)
+    if cfg.get("_equipo"):
+        export_powerbi_consolidado(cfg)
+    return files
+
+
+def export_powerbi_consolidado(cfg: dict) -> list[str]:
+    """<carpeta_datos>/powerbi: each Power BI CSV of every team stacked, with team_id and team columns."""
+    root = data_root(cfg)
+    out = root / "powerbi"
+    out.mkdir(parents=True, exist_ok=True)
+    partes: dict[str, list[pd.DataFrame]] = {}
+    for t in list_teams(load_raw_config()):
+        for p in sorted((root / "teams" / t["id"] / "powerbi").glob("*.csv")):
+            try:
+                df = pd.read_csv(p, encoding="utf-8-sig", dtype=str, keep_default_na=False)
+            except pd.errors.EmptyDataError:
+                continue
+            df.insert(0, "team", t["nombre"])
+            df.insert(0, "team_id", t["id"])
+            partes.setdefault(p.name, []).append(df)
+    for viejo in out.glob("*.csv"):
+        if viejo.name not in partes:
+            viejo.unlink()
+    for name, dfs in partes.items():
+        pd.concat(dfs, ignore_index=True).to_csv(out / name, index=False, encoding="utf-8-sig")
+    return [str(out / n) for n in sorted(partes)]
+
+
+def _export_powerbi_equipo(cfg: dict) -> list[str]:
     out = data_dir(cfg) / "powerbi"
     out.mkdir(parents=True, exist_ok=True)
     lst = list_snapshots(cfg)
     if lst.empty:
+        for viejo in out.glob("*.csv"):  # no snapshots left: no stale data
+            viejo.unlink()
         return []
     notes = load_notes(cfg)
 
@@ -104,7 +139,8 @@ def to_excel(rep: dict) -> bytes:
         resumen.to_excel(xw, sheet_name="1 Sprint Summary", index=False)
         rep["estados"].to_excel(xw, sheet_name="2 By status", index=False)
         rep["flujo"].to_excel(xw, sheet_name="2b Flow start-close")
-        rep["componentes"].to_excel(xw, sheet_name="3 By component", index=False)
+        if len(rep["componentes"]):
+            rep["componentes"].to_excel(xw, sheet_name="3 By component", index=False)
         rep["blockers"].to_excel(xw, sheet_name="4 Blockers", index=False)
         rep["verifying"].to_excel(xw, sheet_name="5 Verifying", index=False)
         rep["carry_over"].to_excel(xw, sheet_name="6 Carry over", index=False)
@@ -249,7 +285,19 @@ def to_html(rep: dict, cfg: dict) -> str:
     cierre_txt = ("No close yet" if sin else
                   f"Close: {html.escape(s['cierre_ts'])} ({html.escape(TIPO_LABEL.get(s['cierre_tipo'], s['cierre_tipo']))})")
 
-    titulo = f"{cfg.get('app', {}).get('titulo', 'Sprint Report')} — {s['sprint']}"
+    # page numbers: the component page only exists when the team reports components
+    con_comp = len(comp) > 0
+    num = dict(zip(["bl", "vf", "co"], range(4, 7) if con_comp else range(3, 6)))
+    co_titulo = co_titulo.replace("6 ·", f"{num['co']} ·", 1)
+    comp_html = (f"""<h2>3 · Breakdown by component</h2>
+{comp_bars}
+<div class="scroll" style="margin-top:12px">{_table(comp, pct_cols=['say_do', 'engineering_ratio'])}</div>
+""" if con_comp else "")
+    co_comp_html = (f"""<div><h3 class="muted" style="font-size:14px">By component</h3>{_bars([(k, [v]) for k, v in co.groupby('Component')['Ticket'].count().items()], ['Tickets']) if len(co) else ''}</div>"""
+                    if "Component" in co else "")
+    equipo = (cfg.get("_equipo") or {}).get("nombre")
+    titulo = (f"{cfg.get('app', {}).get('titulo', 'Sprint Report')} — "
+              + (f"{equipo} · " if equipo else "") + f"{s['sprint']}")
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(titulo)}</title>
 <style>
@@ -300,19 +348,16 @@ Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
 <h3 class="muted" style="font-size:14px;margin-top:18px">Flow of committed tickets (row = status at start, column = status at close)</h3>
 {_table(rep['flujo'].reset_index())}
 
-<h2>3 · Breakdown by component</h2>
-{comp_bars}
-<div class="scroll" style="margin-top:12px">{_table(comp, pct_cols=['say_do', 'engineering_ratio'])}</div>
-
-<h2>4 · Blockers dashboard ({len(rep['blockers'])})</h2>
+{comp_html}
+<h2>{num['bl']} · Blockers dashboard ({len(rep['blockers'])})</h2>
 <div class="scroll">{_table(rep['blockers'])}</div>
 
-<h2>5 · Verifying ({len(rep['verifying'])})</h2>
+<h2>{num['vf']} · Verifying ({len(rep['verifying'])})</h2>
 <div class="scroll">{_table(rep['verifying'])}</div>
 
 <h2>{html.escape(co_titulo)}</h2>
 <div class="grid2"><div><h3 class="muted" style="font-size:14px">By reason</h3>{co_bars}</div>
-<div><h3 class="muted" style="font-size:14px">By component</h3>{_bars([(k, [v]) for k, v in co.groupby('Component')['Ticket'].count().items()], ['Tickets']) if len(co) else ''}</div></div>
+{co_comp_html}</div>
 <div class="scroll" style="margin-top:12px">{_table(co)}</div>
 <h3 class="muted" style="font-size:14px;margin-top:18px">Carry over brought in from previous sprints ({len(rep['carry_in'])} tickets)</h3>
 <div class="scroll">{_table(rep['carry_in'])}</div>

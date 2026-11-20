@@ -1,6 +1,7 @@
 # Creates two tasks in Windows Task Scheduler:
 #   - SprintReport_Start : Tuesday 09:00  -> python extract.py start
 #   - SprintReport_Close : Tuesday 17:30  -> python extract.py close
+#   Each run extracts every team in config.yaml that has a filter or JQL (extract.py --team limits it).
 # Usage (PowerShell, from any folder):
 #   powershell -ExecutionPolicy Bypass -File scripts\schedule_windows.ps1
 # To change day/time, edit the variables below and run it again.

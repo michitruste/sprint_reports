@@ -26,7 +26,7 @@ import re
 
 import pandas as pd
 
-from .config import normaliza_sprint
+from .config import normaliza_sprint, uses_components
 from .snapshots import CAT_VERIFYING, opciones_sprint
 
 VARIABLES = ["committed", "delivered", "engineering_done", "carry_over", "carry_over_committed",
@@ -324,6 +324,8 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
             "blocked_tickets": v["blocked_n"],
         })
     componentes = pd.DataFrame(comp_rows)
+    if not uses_components(cfg):  # team without components: no page 3 and no Component columns
+        componentes = pd.DataFrame()
     if sin_cierre and len(componentes):
         componentes = componentes[["component", "committed_tickets", "blocked_tickets"]]
 
@@ -404,6 +406,9 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         "say_do_ratio": fx.get("say_do_ratio"),
         "engineering_delivery_ratio": fx.get("engineering_delivery_ratio"),
     }
+    if not uses_components(cfg):
+        blockers, verifying, carry, carry_in = (x.drop(columns="Component") for x in (blockers, verifying, carry, carry_in))
+        d = d.drop(columns="componente", errors="ignore")
     return {"summary": summary, "formulas": formulas, "detalle": d, "composicion": composicion, "estados": status,
             "flujo": flujo, "componentes": componentes, "blockers": blockers, "verifying": verifying,
             "carry_over": carry,

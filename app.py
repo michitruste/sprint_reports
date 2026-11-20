@@ -14,8 +14,10 @@ import streamlit as st
 import yaml
 
 from core import demo
-from core.config import (build_jql, load_config, load_env, normaliza_sprint, parse_filter_id, save_config,
-                         save_env, data_dir, BASE_DIR, PATRON_SPRINT_DEFAULT)
+from core.config import (build_jql, create_team, data_root, default_team, delete_team, has_filter, list_teams,
+                         load_config, load_env, load_raw_config, normaliza_sprint, parse_filter_id, save_config,
+                         save_env, save_raw_config, set_default_team, uses_components, data_dir, BASE_DIR,
+                         PATRON_SPRINT_DEFAULT)
 from core.export import export_powerbi, to_excel, to_html
 from core.metrics import (GRP_ADDED, GRP_COMMITTED, SEG_COLORES, SEG_ENTREGADO, SEG_INGENIERIA, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
@@ -29,7 +31,6 @@ from core.snapshots import (extract, client_from_env, list_snapshots, load_notes
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 
 st.set_page_config(page_title="Sprint Report", page_icon=str(BASE_DIR / "assets" / "icon.png"), layout="wide")
-cfg = load_config()
 env = load_env()
 
 st.markdown("""<style>
@@ -47,6 +48,19 @@ if env.get("APP_PASSWORD") and not st.session_state.get("auth_ok"):
             st.rerun()
         st.error("Wrong password")
     st.stop()
+
+
+# ------------------------------------------------------------------ team
+# Widgets whose state belongs to one team: cleared when the team changes.
+ESTADO_POR_EQUIPO = ["hist_sprints", "rebuild_sel", "rebuild_modo", "rebuild_tol", "blk_editor", "estados_ed",
+                     "form_ed", "estados_extra"]
+raw_cfg = load_raw_config()
+EQUIPOS = {t["id"]: t["nombre"] for t in list_teams(raw_cfg)}
+if st.session_state.get("_equipo_pendiente") in EQUIPOS:  # just created / chosen from Settings
+    st.session_state["equipo_sel"] = st.session_state.pop("_equipo_pendiente")
+if st.session_state.get("equipo_sel") not in EQUIPOS:
+    qp = st.query_params.get("team")
+    st.session_state["equipo_sel"] = qp if qp in EQUIPOS else default_team(raw_cfg)
 
 
 # ------------------------------------------------------------- utilities
@@ -154,8 +168,17 @@ def guardar(c: dict, msg="Settings saved"):
 
 
 # ------------------------------------------------------------------ sidebar
-st.sidebar.title(f":material/bar_chart: {cfg.get('app', {}).get('titulo', 'Sprint Report')}")
-st.sidebar.caption(cfg.get("app", {}).get("equipo", ""))
+st.sidebar.title(f":material/bar_chart: {raw_cfg.get('app', {}).get('titulo', 'Sprint Report')}")
+equipo = st.sidebar.selectbox("Team", list(EQUIPOS), format_func=EQUIPOS.get, key="equipo_sel",
+                              help="Each team has its own filter, components and snapshots. "
+                                   "Add teams in Settings → Teams. Share a team's report with ?team=<id> in the URL.")
+if st.query_params.get("team") != equipo:
+    st.query_params["team"] = equipo
+if st.session_state.get("_equipo_prev") not in (None, equipo):
+    for k in ESTADO_POR_EQUIPO:
+        st.session_state.pop(k, None)
+st.session_state["_equipo_prev"] = equipo
+cfg = load_config(equipo)
 seccion = st.sidebar.radio("Section", [":material/bar_chart: Report", ":material/cloud_download: Extraction", ":material/settings: Settings", ":material/help: Help"],
                            label_visibility="collapsed")
 st.sidebar.divider()
@@ -215,6 +238,7 @@ def pagina_reporte():
     # ---- header + downloads
     c1, c2 = st.columns([3, 2])
     c1.title(f"{s['sprint']}")
+    c1.caption(f":material/groups: {EQUIPOS.get(equipo, equipo)}")
     if sin_cierre:
         c1.caption(f"Start: {s['inicio_ts']} · Unit: tickets")
         c1.info("Only a **start** snapshot exists: the commitment is shown. Delivered, carry over and Say/Do "
@@ -225,7 +249,7 @@ def pagina_reporte():
         c1.warning("Report **to date** (mid-sprint snapshot): results are partial.", icon=":material/hourglass_top:")
     with c2:
         d1, d2, d3 = st.columns(3)
-        nombre = f"sprint_report_{s['sprint']}".replace(" ", "_")
+        nombre = f"sprint_report_{equipo}_{s['sprint']}".replace(" ", "_")
         d1.download_button("HTML", to_html(rep, cfg), f"{nombre}.html", "text/html", icon=":material/download:",
                            help="One-page report to email or print to PDF")
         d2.download_button("Excel", to_excel(rep), f"{nombre}.xlsx",
@@ -233,11 +257,15 @@ def pagina_reporte():
         d3.download_button("CSV", detail_table(rep["detalle"]).to_csv(index=False).encode("utf-8-sig"),
                            f"{nombre}_detail.csv", "text/csv", icon=":material/download:")
 
-    tabs = st.tabs(["1 · Sprint Summary", "2 · By status", "3 · By component", "4 · Blockers",
-                    "5 · Verifying", "6 · Carry over", ":material/trending_up: History", ":material/table_rows: Detail"])
+    # page 3 (components) only for teams that report components; pages are numbered as they show
+    paginas = ["Sprint Summary", "By status"] + (["By component"] if uses_components(cfg) else []) \
+        + ["Blockers", "Verifying", "Carry over"]
+    tabs = dict(zip(paginas + ["history", "detail"],
+                    st.tabs([f"{i} · {p}" for i, p in enumerate(paginas, 1)]
+                            + [":material/trending_up: History", ":material/table_rows: Detail"])))
 
     # ---------------------------------------------------------------- 1
-    with tabs[0]:
+    with tabs["Sprint Summary"]:
         def resultado(col, label, value, delta=None):  # tile that depends on the close snapshot
             if sin_cierre:
                 col.metric(label, "—", AL_CIERRE, delta_color="off", delta_arrow="off")
@@ -289,7 +317,7 @@ def pagina_reporte():
             st.caption(" · ".join(f"**{k}**: {v}" for k, v in res.items()))
 
     # ---------------------------------------------------------------- 2
-    with tabs[1]:
+    with tabs["By status"]:
         est = rep["estados"]
         if sin_cierre:
             bar_chart(list(est["category"]), {"Start": list(est["tickets_start"])}, unit=" tickets")
@@ -307,33 +335,12 @@ def pagina_reporte():
             st.dataframe(rep["flujo"], use_container_width=True)
 
     # ---------------------------------------------------------------- 3
-    with tabs[2]:
-        comp = rep["componentes"]
-        if comp.empty:
-            st.info("No component data.")
-        elif sin_cierre:
-            bar_chart(list(comp["component"]), {"Committed": list(comp["committed_tickets"]),
-                                                "Blocked": list(comp["blocked_tickets"])}, unit=" tickets")
-            st.dataframe(comp, hide_index=True, use_container_width=True)
-            st.caption("Say/Do, delivered and carry over by component appear with the close snapshot.")
-        else:
-            cols = st.columns(len(comp))
-            for i, (_, r) in enumerate(comp.iterrows()):
-                with cols[i]:
-                    st.markdown(f"#### {r['component']}")
-                    st.metric("Say/Do", pct(r["say_do"]))
-                    st.metric("Engineering", pct(r["engineering_ratio"]))
-                    st.caption(f"{r['committed_tickets']} committed tickets · {r['blocked_tickets']} blocked")
-            bar_chart(list(comp["component"]), {
-                "Committed": list(comp["committed_tickets"]), "Delivered": list(comp["delivered_tickets"]),
-                "Carry over": list(comp["carry_over_tickets"]), "Added": list(comp["added_tickets"])},
-                unit=" tickets")
-            st.dataframe(comp, hide_index=True, use_container_width=True, column_config={
-                "say_do": st.column_config.NumberColumn("Say/Do", format="%.2f"),
-                "engineering_ratio": st.column_config.NumberColumn("Engineering", format="%.2f")})
+    if "By component" in tabs:
+        with tabs["By component"]:
+            componentes_tab(rep["componentes"], sin_cierre)
 
     # ---------------------------------------------------------------- 4
-    with tabs[3]:
+    with tabs["Blockers"]:
         bl = rep["blockers"]
         k = st.columns(4)
         k[0].metric("Blocked tickets", len(bl))
@@ -361,7 +368,7 @@ def pagina_reporte():
                       horizontal=True, height=max(220, 34 * len(bl)), unit=" days")
 
     # ---------------------------------------------------------------- 5
-    with tabs[4]:
+    with tabs["Verifying"]:
         vf = rep["verifying"]
         k = st.columns(4)
         k[0].metric("Tickets in verifying", len(vf))
@@ -382,7 +389,7 @@ def pagina_reporte():
                       horizontal=True, height=max(220, 34 * len(vf)), unit=" days")
 
     # ---------------------------------------------------------------- 6
-    with tabs[5]:
+    with tabs["Carry over"]:
         co = rep["carry_over"]
         if sin_cierre:
             st.info("Carry over is calculated at sprint **close**: the tickets still in the sprint that did not "
@@ -394,14 +401,39 @@ def pagina_reporte():
                 carry_in_tabla(rep["carry_in"], s)
 
     # ------------------------------------------------------------ history
-    with tabs[6]:
+    with tabs["history"]:
         historico_tab(lst, m)
 
     # --------------------------------------------------------------- detail
-    with tabs[7]:
+    with tabs["detail"]:
         d = detail_table(rep["detalle"])
         filtro = st.multiselect("Outcome", sorted(d["outcome"].unique()), default=sorted(d["outcome"].unique()))
         st.dataframe(d[d["outcome"].isin(filtro)], hide_index=True, use_container_width=True)
+
+
+def componentes_tab(comp: pd.DataFrame, sin_cierre: bool):
+    if comp.empty:
+        st.info("No component data.")
+    elif sin_cierre:
+        bar_chart(list(comp["component"]), {"Committed": list(comp["committed_tickets"]),
+                                            "Blocked": list(comp["blocked_tickets"])}, unit=" tickets")
+        st.dataframe(comp, hide_index=True, use_container_width=True)
+        st.caption("Say/Do, delivered and carry over by component appear with the close snapshot.")
+    else:
+        cols = st.columns(len(comp))
+        for i, (_, r) in enumerate(comp.iterrows()):
+            with cols[i]:
+                st.markdown(f"#### {r['component']}")
+                st.metric("Say/Do", pct(r["say_do"]))
+                st.metric("Engineering", pct(r["engineering_ratio"]))
+                st.caption(f"{r['committed_tickets']} committed tickets · {r['blocked_tickets']} blocked")
+        bar_chart(list(comp["component"]), {
+            "Committed": list(comp["committed_tickets"]), "Delivered": list(comp["delivered_tickets"]),
+            "Carry over": list(comp["carry_over_tickets"]), "Added": list(comp["added_tickets"])},
+            unit=" tickets")
+        st.dataframe(comp, hide_index=True, use_container_width=True, column_config={
+            "say_do": st.column_config.NumberColumn("Say/Do", format="%.2f"),
+            "engineering_ratio": st.column_config.NumberColumn("Engineering", format="%.2f")})
 
 
 def carry_in_tabla(ci: pd.DataFrame, s: dict):
@@ -430,15 +462,17 @@ def carry_over_tab(co: pd.DataFrame, s: dict, intermedio: bool):
     k[3].metric("Carried 2+ sprints", int((co["Sprints carried"] > 1).sum()) if len(co) else 0)
     if co.empty:
         return
-    a, b, c = st.columns(3)
+    con_comp = "Component" in co
+    a, b, c = st.columns(3) if con_comp else (lambda x: (x[0], None, x[1]))(st.columns(2))
     with a:
         st.markdown("**By reason (tickets)**")
         x = co.groupby("Reason")["Ticket"].count().sort_values(ascending=False)
         bar_chart(list(x.index), {"tickets": list(x.values)}, horizontal=True, height=260)
-    with b:
-        st.markdown("**By component (tickets)**")
-        x = co.groupby("Component")["Ticket"].count()
-        bar_chart(list(x.index), {"tickets": list(x.values)}, horizontal=True, height=260)
+    if con_comp:
+        with b:
+            st.markdown("**By component (tickets)**")
+            x = co.groupby("Component")["Ticket"].count()
+            bar_chart(list(x.index), {"tickets": list(x.values)}, horizontal=True, height=260)
     with c:
         st.markdown("**Age (# sprints)**")
         x = co.groupby("Sprints carried")["Ticket"].count()
@@ -632,8 +666,9 @@ def seccion_filtro():
                 issues = cli.search(q, requested_fields(tmp), 100)
                 df = normalize(issues, tmp, datetime.now())
                 st.success(f"{len(df)} tickets")
-                st.dataframe(df[["key", "summary", "issue_type", "status", "categoria",
-                                 "componente", "sprint_actual", "bloqueado"]].head(200)
+                cols_prev = ["key", "summary", "issue_type", "status", "categoria"] \
+                    + (["componente"] if uses_components(tmp) else []) + ["sprint_actual", "bloqueado"]
+                st.dataframe(df[cols_prev].head(200)
                              .rename(columns={"categoria": "category", "componente": "component",
                                               "sprint_actual": "current_sprint", "bloqueado": "blocked"}),
                              hide_index=True, use_container_width=True)
@@ -742,7 +777,8 @@ def pagina_extraccion():
 
     st.subheader("Power BI")
     out = data_dir(cfg) / "powerbi"
-    st.caption(f"The CSVs are regenerated after each extraction in: `{out}`. "
+    st.caption(f"The CSVs are regenerated after each extraction in: `{out}` (this team) and "
+               f"`{data_root(cfg) / 'powerbi'}` (every team stacked, with `team_id` and `team` columns). "
                "In Power BI: Get data → Folder (or Text/CSV), point to that path, then 'Refresh'.")
     if st.button("Regenerate Power BI CSVs", icon=":material/sync:"):
         files = export_powerbi(cfg)
@@ -769,7 +805,9 @@ def pagina_extraccion():
                 f"**{cfg.get('horario', {}).get('cierre')}** (close). To run it automatically:")
     st.code(f'powershell -ExecutionPolicy Bypass -File "{BASE_DIR / "scripts" / "schedule_windows.ps1"}"',
             language="powershell")
-    st.caption("Linux/Mac: see scripts/crontab.txt. Details in the README.")
+    st.caption("The scheduled tasks extract **every team** that has a filter (one run, one snapshot per team). "
+               f"Only this team from the command line: `python extract.py close --team {equipo}`. "
+               "Linux/Mac: see scripts/crontab.txt. Details in the README.")
 
 
 # ========================================================================
@@ -778,8 +816,16 @@ def pagina_extraccion():
 def pagina_config():
     st.title(":material/settings: Settings")
     c = cfg
-    t = st.tabs(["Connection", "Fields", "Statuses", "Components",
+    st.caption(f":material/groups: Team **{EQUIPOS.get(equipo, equipo)}**. The filter (Extraction page), "
+               "components, board IDs and team name are saved for this team only; everything else is shared "
+               "by all teams. To give one team its own value of a shared setting, add it under "
+               f"`equipos.{equipo}` in Advanced YAML.")
+    t = st.tabs(["Teams", "Connection", "Fields", "Statuses", "Components",
                  "Metrics & formulas", "General", "Advanced YAML"])
+
+    with t[0]:
+        equipos_tab()
+    t = t[1:]
 
     # ---------------------------------------------------------- connection
     with t[0]:
@@ -888,7 +934,9 @@ def pagina_config():
                                        "campo": "Custom field"}.get)
         campo = st.text_input("customfield (if custom field)", cp.get("campo", ""),
                               disabled=fuente != "campo")
-        valores = st.text_input("Components to report (comma separated)", ", ".join(cp.get("valores", [])))
+        valores = st.text_input("Components to report (comma separated)", ", ".join(cp.get("valores", [])),
+                                help="Leave it empty if this team does not split its work by component: "
+                                     "the component page and columns are hidden from its report.")
         otro = st.text_input("Name for tickets without a component", cp.get("sin_componente", "Other"))
         if st.button("Save components", icon=":material/save:", type="primary"):
             cp.update(fuente=fuente, campo=campo.strip(), sin_componente=otro.strip() or "Other",
@@ -949,8 +997,8 @@ def pagina_config():
     # ----------------------------------------------------------- general
     with t[5]:
         ap = c.setdefault("app", {})
-        titulo = st.text_input("Report title", ap.get("titulo", "Sprint Report"))
-        equipo = st.text_input("Team", ap.get("equipo", ""))
+        titulo = st.text_input("Report title (all teams)", ap.get("titulo", "Sprint Report"))
+        nombre_eq = st.text_input("Team name", ap.get("equipo", ""))
         h = c.setdefault("horario", {})
         hi = st.text_input("Start schedule (informational)", h.get("inicio", "Tuesday 09:00"))
         hc = st.text_input("Close schedule (informational)", h.get("cierre", "Tuesday 17:30"))
@@ -963,24 +1011,88 @@ def pagina_config():
         if prueba:
             st.caption(f"→ **{normaliza_sprint(prueba, {'sprints': {'patron': patron}})}**")
         if st.button("Save general", icon=":material/save:", type="primary"):
-            ap.update(titulo=titulo, equipo=equipo)
+            ap.update(titulo=titulo, equipo=nombre_eq)
             h.update(inicio=hi, cierre=hc)
             sp.update(patron=patron.strip())
             guardar(c)
 
     # -------------------------------------------------------------- yaml
     with t[6]:
-        st.caption("Edit config.yaml directly. A copy is saved to config.backup.yaml before overwriting.")
-        raw = st.text_area("config.yaml", yaml.safe_dump(c, allow_unicode=True, sort_keys=False), height=500)
+        st.caption("Edit config.yaml directly (shared settings + the `equipos` section of every team). "
+                   "A copy is saved to config.backup.yaml before overwriting.")
+        raw = st.text_area("config.yaml", yaml.safe_dump(raw_cfg, allow_unicode=True, sort_keys=False), height=500)
         a, b = st.columns(2)
         if a.button("Save YAML", icon=":material/save:", type="primary"):
             try:
-                guardar(yaml.safe_load(raw))
+                nuevo = yaml.safe_load(raw)
+                if not isinstance(nuevo, dict) or not nuevo.get("equipos"):
+                    st.error("The YAML must keep an `equipos` section with at least one team.")
+                else:
+                    save_raw_config(nuevo)
+                    st.success("Settings saved", icon=":material/check:")
             except yaml.YAMLError as e:
                 st.error(f"Invalid YAML: {e}")
         bk = BASE_DIR / "config.backup.yaml"
         if bk.exists() and b.button("Restore previous backup", icon=":material/restore:"):
-            guardar(yaml.safe_load(bk.read_text(encoding="utf-8")), "Backup restored")
+            save_raw_config(yaml.safe_load(bk.read_text(encoding="utf-8")))
+            st.success("Backup restored", icon=":material/check:")
+
+
+def equipos_tab():
+    """Teams: list, add, choose the default one, remove."""
+    filas = []
+    for tid, nombre in EQUIPOS.items():
+        ct = load_config(tid)
+        j = ct.get("jira", {})
+        filas.append({"Team": nombre, "ID": tid, "Default": tid == default_team(raw_cfg),
+                      "Filter / JQL": (j.get("jql") or "").strip() or
+                                      (f"filter = {parse_filter_id(j.get('filtro_id', ''))}" if has_filter(ct) else "—"),
+                      "Components": ", ".join((ct.get("componentes") or {}).get("valores", [])) or "—",
+                      "Sprints with snapshots": list_snapshots(ct)["sprint"].nunique(),
+                      "Data folder": str(data_dir(ct))})
+    st.dataframe(pd.DataFrame(filas), hide_index=True, use_container_width=True)
+    st.caption("Link to a team's report: add `?team=<ID>` to this page's address. The scheduled extractions "
+               "run every team that has a filter.")
+
+    st.markdown("#### Add a team")
+    if st.session_state.pop("_limpiar_eq_nuevo", False):  # empty the form after adding a team
+        for k in ("eq_nuevo_nombre", "eq_nuevo_filtro", "eq_nuevo_jql"):
+            st.session_state[k] = ""
+    a, b = st.columns(2)
+    nombre = a.text_input("Name", placeholder="Payments", key="eq_nuevo_nombre")
+    fid = b.text_input("Jira filter (ID or link, optional)", key="eq_nuevo_filtro",
+                       help="You can also set it later on the Extraction page with this team selected.")
+    jql = st.text_input("JQL (optional, takes priority over the filter)", key="eq_nuevo_jql",
+                        placeholder='project = PAY AND sprint in openSprints()')
+    st.caption("A new team starts with the shared settings (statuses, metrics, formulas, sprint pattern) and "
+               "without components. Change the team name later in General.")
+    if st.button("Add team", icon=":material/group_add:", type="primary", disabled=not nombre.strip()):
+        if fid.strip() and not parse_filter_id(fid):
+            st.error("No filter number found in that value.")
+        else:
+            st.session_state["_equipo_pendiente"] = create_team(nombre, fid, jql)
+            st.session_state["_limpiar_eq_nuevo"] = True
+            st.rerun()
+
+    st.markdown("#### Default team")
+    ids = list(EQUIPOS)
+    d = st.selectbox("Opened when no team is in the address", ids, format_func=EQUIPOS.get,
+                     index=ids.index(default_team(raw_cfg)), key="eq_default")
+    if st.button("Save default team", icon=":material/save:"):
+        set_default_team(d)
+        st.rerun()
+
+    if len(EQUIPOS) > 1:
+        with st.expander("Remove a team", icon=":material/delete:"):
+            r = st.selectbox("Team", ids, format_func=EQUIPOS.get, key="eq_borrar")
+            st.caption(f"Removes it from config.yaml. Its snapshots stay in `{data_dir(load_config(r))}`; "
+                       "adding a team with the same name later picks them up again.")
+            ok = st.checkbox("I confirm I want to remove this team", key="eq_borrar_ok")
+            if st.button("Remove team", disabled=not ok):
+                delete_team(r)
+                if r == equipo:
+                    st.session_state["_equipo_pendiente"] = default_team()
+                st.rerun()
 
 
 # ========================================================================

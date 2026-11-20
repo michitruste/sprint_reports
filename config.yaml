@@ -3,15 +3,16 @@
 #  Everything here can also be edited from the app (⚙️ Settings page).
 #  Credentials do NOT go here: they go in the .env file (see .env.example).
 #  Keys are kept in Spanish for compatibility with existing installations.
+#
+#  Everything at the top level is SHARED by all teams. Each team in `equipos` (at the end) has its
+#  own filter/JQL, components and boards, and may override any shared setting (e.g. its own
+#  mapeo_estados). Each team's data lives in data/teams/<id>/.
 # =====================================================================
 app:
   titulo: Sprint Report
-  equipo: My Team
   carpeta_datos: data
 jira:
   tipo: cloud
-  filtro_id: ''
-  jql: ''
   page_size: 100
   timeout_seg: 60
   verificar_ssl: true
@@ -72,13 +73,6 @@ bloqueo:
   - blocked
   - Blocked
   - bloqueado
-componentes:
-  fuente: components
-  campo: ''
-  valores:
-  - Automation
-  - Framework
-  sin_componente: Other
 metricas:
   categorias_entregado:
   - Done
@@ -124,16 +118,14 @@ sprints:
   patron: 'PI\s*[-_.]?\s*(\d{1,3})\s*(?:[._-]|[|:/-]?\s*Sprint\s*[-_#]?)\s*(\d{1,2})\b'
 reconstruccion:
   # Rebuild start/close snapshots from the Jira history (Extraction page or `extract.py rebuild`).
-  # Board IDs whose sprints are read. Empty = detected from the Sprint field of the filter's tickets.
-  boards: []
+  # The board IDs whose sprints are read (`boards`, empty = detected from the Sprint field of the
+  # filter's tickets) and the extra JQL (`jql_alcance`) are set per team, in `equipos`.
   # The rebuild uses your filter's JQL with its Sprint condition (sprint in openSprints(), {sprint}...)
   # replaced by `sprint in (<IDs of the rebuilt sprint>)`.
   # How the Jira sprints of a rebuilt sprint are found: nombre = normalized name (QA - PI39.4 + PI39.4 Automation);
   # fechas = also sprints of other boards whose start and end are within tolerancia_dias.
   agrupar_por: nombre
   tolerancia_dias: 2
-  # Optional extra JQL added to the filter's (e.g. component = Automation). Usually empty.
-  jql_alcance: ''
   # Tickets added up to N minutes after the sprint was started still count as committed.
   margen_inicio_min: 0
   # Normal extraction: read each ticket's Sprint history so carry-in also counts sprints that Jira
@@ -142,3 +134,28 @@ reconstruccion:
 horario:
   inicio: Tuesday 09:00
   cierre: Tuesday 17:30
+# ---------------------------------------------------------------- teams
+# id (folder name in data/teams/, ?team=<id> in the URL, --team <id> on the command line):
+#   nombre: name shown in the app and reports
+#   jira: {filtro_id: '12345'} or {jql: '...'}   (the {sprint} placeholder works as before)
+#   componentes: {fuente, campo, valores, sin_componente}  (no valores = no component page)
+#   reconstruccion: {boards: [..], jql_alcance: '...'}
+equipos:
+  my-team:
+    nombre: My Team
+    jira:
+      filtro_id: ''
+      jql: ''
+    componentes:
+      fuente: components
+      campo: ''
+      valores:
+      - Automation
+      - Framework
+      sin_componente: Other
+    reconstruccion:
+      boards: []
+      # Optional extra JQL added to the filter's (e.g. component = Automation). Usually empty.
+      jql_alcance: ''
+# Team opened when the URL has no ?team=
+equipo_default: my-team
