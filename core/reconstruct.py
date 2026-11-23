@@ -30,7 +30,7 @@ from .jira_client import JiraClient
 from .snapshots import (CAT_VERIFYING, FUENTE_CHANGELOG, _adf_text, _blocked_since, _category_since, add_days,
                         categoria_de,
                         client_from_env, es_bloqueado, normalize, parse_sprints, requested_fields,
-                        save_snapshot)
+                        save_snapshot, transiciones)
 
 
 # ------------------------------------------------------------------ helpers
@@ -383,6 +383,7 @@ def _fila_en(base: dict, hist: list[dict], periodos: list[dict], t: pd.Timestamp
     if categoria == CAT_VERIFYING:
         antes = [h for h in hist if (ts(h.get("created")) or t) <= t]
         fila["verificando_desde"] = _category_since(antes, cfg, CAT_VERIFYING) or _texto_local(t)
+    fila["entro_rfa"], fila["rfa_a_done"] = transiciones(hist, cfg, estados, hasta=t)
     return fila
 
 
@@ -413,6 +414,11 @@ def sprints_desde_historial(cfg: dict, client: JiraClient, issues: list[dict], d
     df["sprint_inicio"] = _fecha_txt(min(inicios)) if inicios else ""
     por_key = {it["key"]: it for it in issues}
     historiales, fallidos, agregados = {}, set(), 0
+    try:  # statusCategory of statuses that are not in the mapping (transitions chart)
+        estados = {str(e.get("name", "")).lower(): str((e.get("statusCategory") or {}).get("key", ""))
+                   for e in client.statuses()}
+    except Exception:
+        estados = {}
     log(f"Reading the sprint history of {len(df)} tickets (carry-in)...")
     for n, idx in enumerate(df.index, 1):
         key = df.at[idx, "key"]
@@ -424,6 +430,7 @@ def sprints_desde_historial(cfg: dict, client: JiraClient, issues: list[dict], d
             log(f"  warning: could not read the changelog of {key}: {e}")
             continue
         historiales[key] = hist
+        df.at[idx, "entro_rfa"], df.at[idx, "rfa_a_done"] = transiciones(hist, cfg, estados)
         fl = (por_key.get(key) or {}).get("fields", {})
         actuales = {str(s["id"]) for s in parse_sprints(fl.get(campo)) if s["id"]}
         periodos = periodos_sprint(hist, campo, actuales, ts(fl.get("created")), ts(fl.get("updated")))

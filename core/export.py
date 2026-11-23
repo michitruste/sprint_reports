@@ -8,7 +8,7 @@ from datetime import datetime
 import pandas as pd
 
 from .config import data_dir, data_root, list_teams, load_raw_config, normaliza_sprint
-from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES,
+from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES, TRANS_DONE, TRANS_RFA,
                       SEGMENTOS, build_report, detail_table, format_value, history)
 from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, opciones_sprint
 
@@ -139,6 +139,9 @@ def to_excel(rep: dict) -> bytes:
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
         resumen.to_excel(xw, sheet_name="1 Sprint Summary", index=False)
         rep["estados"].to_excel(xw, sheet_name="2 By status", index=False)
+        tr = rep.get("transiciones")
+        if tr is not None and len(tr):
+            tr.drop(columns="label").to_excel(xw, sheet_name="2b Transitions by day", index=False)
         if len(rep["componentes"]):
             rep["componentes"].to_excel(xw, sheet_name="3 By component", index=False)
         rep["blockers"].to_excel(xw, sheet_name="4 Blockers", index=False)
@@ -156,6 +159,33 @@ def to_excel(rep: dict) -> bytes:
 
 # ------------------------------------------------------------------- HTML
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+
+
+def _transiciones_html(rep: dict) -> str:
+    """Page 2: tickets moved into Ready for Acceptance / from it to Done, per sprint day (bars + summary)."""
+    tr, res = rep.get("transiciones"), rep.get("transiciones_resumen") or {}
+    if tr is None or not res.get("con_datos"):
+        return ""
+    tope = max(int(tr[TRANS_RFA].max()), int(tr[TRANS_DONE].max()), 1)
+    colores = {TRANS_RFA: "#2a78d6", TRANS_DONE: "#eb6834"}  # same colors as the app chart
+    col = lambda r: "".join(
+        f"<div title='{html.escape(n)}: {int(r[n])}' style='width:12px;height:{int(r[n]) / tope * 110:.0f}px;"
+        f"background:{colores[n]};border-radius:2px 2px 0 0'></div>" for n in (TRANS_RFA, TRANS_DONE))
+    barras = "".join(
+        f"<div style='display:flex;flex-direction:column;align-items:center;gap:2px;min-width:34px'>"
+        f"<div style='font-size:11px'>{int(r[TRANS_RFA])} · {int(r[TRANS_DONE])}</div>"
+        f"<div style='display:flex;align-items:flex-end;gap:2px;height:112px'>{col(r)}</div>"
+        f"<div class='muted' style='font-size:11px'>D{int(r['day'])}</div></div>" for _, r in tr.iterrows())
+    a, b = res[TRANS_RFA], res[TRANS_DONE]
+    resumen = (f"Reached Ready for Acceptance: <b>{a['total']}</b> ({a['ultimos2']} in the last 2 days) · "
+               f"Ready for Acceptance → Done: <b>{b['total']}</b> ({b['ultimos2']} in the last 2 days)"
+               + (f" · average days in Ready for Acceptance: <b>{res['dias_rfa_done']}</b>"
+                  if res.get("dias_rfa_done") is not None else ""))
+    leyenda = "".join(f"<span><i style='background:{c}'></i>{html.escape(n)}</span>" for n, c in colores.items())
+    return (f"<h3 class='muted' style='font-size:14px;margin-top:18px'>When tickets reach Ready for Acceptance "
+            f"and Done (tickets per sprint day; D1 = sprint start)</h3><div class='legend'>{leyenda}</div>"
+            f"<div style='display:flex;gap:6px;align-items:flex-end;overflow-x:auto'>{barras}</div>"
+            f"<p class='muted' style='font-size:12px'>{resumen}</p>")
 
 
 def _table(df: pd.DataFrame, pct_cols=(), num_cols=()) -> str:
@@ -361,6 +391,7 @@ Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
 
 <h2>2 · Breakdown by status</h2>
 <div class="grid2"><div>{est_bars}</div><div>{_table(est, pct_cols=['pct_tickets_end'])}</div></div>
+{_transiciones_html(rep)}
 
 {comp_html}
 <h2>{num['bl']} · Blockers dashboard ({len(rep['blockers'])})</h2>

@@ -108,6 +108,16 @@ later) to tell tickets loaded right after the start from real added scope. **Clo
 of the start snapshot that were taken out of the sprint, with the date they left (`left_sprint`), and the Detail tab
 shows how many left in the last 24 h before closing.
 
+**Transitions chart** (page 2 · By status): on which day of the sprint the tickets moved **into Ready for
+Acceptance** (from any status) and **from Ready for Acceptance to Done**, as grouped bars (x = sprint day, from the
+day the sprint started in Jira to the close / mid-sprint snapshot, calendar days; y = tickets). Each ticket counts
+once per transition, its last time (a ticket that went back and forth counts on the last day it got there). Above
+it: how many got there, the share in the last 2 days and the average days in Ready for Acceptance. If both bars pile
+up on the last days the team sends work late; if Ready for Acceptance is spread out but Done piles up at the end,
+acceptance happens late. The dates come from the Jira history (snapshots taken from now on with
+`carry_in_con_historial: true`, or rebuilt sprints) and are also in the Excel (sheet *2b Transitions by day*), the
+HTML report and `ticket_detail.csv`.
+
 **24 h rule** (Settings → Metrics & formulas; `metricas.horas_added_committed` / `horas_removed_carry_over`):
 - tickets that entered the sprint up to N hours after it **started in Jira** count as **committed**, not added
   (end of the planning);
@@ -186,7 +196,7 @@ Every extraction regenerates `data/powerbi/`:
 | File | Content |
 |---|---|
 | `sprint_summary.csv` | 1 row per sprint with every metric and formula (trends); `start_source`/`end_source` = snapshot or changelog |
-| `ticket_detail.csv` | Every ticket of the sprint: category at start/close, outcome, `entered_sprint`, `entered_hours_after_start` (added tickets) and `left_sprint` (removed tickets, rebuilt sprints) |
+| `ticket_detail.csv` | Every ticket of the sprint: category at start/close, outcome, `entered_sprint`, `entered_hours_after_start` (added tickets), `left_sprint` (tickets taken out of the sprint), `rule_24h`, `entered_ready_for_acceptance` and `ready_for_acceptance_to_done` |
 | `blockers.csv` | Blockers at the close of each sprint |
 | `verifying.csv` | Tickets in verification (Verifying) at the close of each sprint |
 | `carry_over.csv` | Carry over of each sprint with its reason |

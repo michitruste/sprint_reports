@@ -19,7 +19,7 @@ from core.config import (build_jql, create_team, data_root, default_team, delete
                          save_env, save_raw_config, set_default_team, uses_components, data_dir, BASE_DIR,
                          PATRON_SPRINT_DEFAULT)
 from core.export import export_powerbi, to_excel, to_html
-from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
+from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, TRANS_DONE, TRANS_RFA, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
 from core.reconstruct import (MODOS_GRUPO, armar_jql_reconstruccion, catalogo_sprints, jql_filtro, reconstruir,
                               sprints_del_grupo, sprints_reconstruibles)
@@ -378,6 +378,7 @@ def pagina_reporte():
                        .rename(columns={"pct_tickets_end": "% tickets at close"})
             st.dataframe(vista, hide_index=True, use_container_width=True,
                          column_config={"% tickets at close": st.column_config.NumberColumn(format="%.1f%%")})
+            transiciones_tab(rep, intermedio)
 
     # ---------------------------------------------------------------- 3
     if "By component" in tabs:
@@ -492,6 +493,42 @@ def pagina_reporte():
                              "left_sprint", help="When the ticket was taken out of the sprint before it was "
                                                  "completed (rebuilt sprints only)."),
                      })
+
+
+def transiciones_tab(rep: dict, intermedio: bool):
+    """Page 2: on which sprint day tickets reached Ready for Acceptance, and went from it to Done."""
+    st.subheader("When tickets reach Ready for Acceptance and Done")
+    tr, res = rep.get("transiciones"), rep.get("transiciones_resumen") or {}
+    if tr is None or not res.get("con_datos"):
+        st.info("No transition dates in these snapshots. They come from the Jira history: snapshots taken from now "
+                "on (with `carry_in_con_historial: true`) or rebuilt sprints.", icon=":material/info:")
+        return
+    a, b = res[TRANS_RFA], res[TRANS_DONE]
+    pct = lambda x, n: f"{x / n:.0%}" if n else "—"
+    k = st.columns(5)
+    k[0].metric("→ Ready for Acc.", a["total"],
+                help="Reached Ready for Acceptance: tickets in the sprint at close whose last move into it (from any other "
+                     "status) happened during the sprint." + (f" {a['antes']} more got there before the sprint "
+                                                              "started." if a["antes"] else ""))
+    k[1].metric("… in the last 2 days", pct(a["ultimos2"], a["total"]), f"{a['ultimos2']} tickets",
+                delta_color="off", delta_arrow="off",
+                help="A high share means the team sends work to acceptance at the end of the sprint.")
+    k[2].metric("Accepted → Done", b["total"],
+                help="Accepted: tickets whose last move from Ready for Acceptance to Done happened during the sprint."
+                     + (f" {b['antes']} more before the sprint started." if b["antes"] else ""))
+    k[3].metric("… in the last 2 days", pct(b["ultimos2"], b["total"]), f"{b['ultimos2']} tickets",
+                delta_color="off", delta_arrow="off",
+                help="A high share means acceptance (the customer) moves tickets to Done at the end.")
+    k[4].metric("Days to accept", "—" if res["dias_rfa_done"] is None else res["dias_rfa_done"],
+                help="Average days from entering Ready for Acceptance to Done, for tickets with both moves.")
+    bar_chart(list(tr["label"]), {TRANS_RFA: list(tr[TRANS_RFA]), TRANS_DONE: list(tr[TRANS_DONE])},
+              unit=" tickets", height=360)
+    mitad = lambda r: f"day {r['mitad']}" if r["mitad"] else "—"
+    st.caption(f"Day 1 = the day the sprint started; the last day is the {'mid-sprint' if intermedio else 'close'} "
+               f"snapshot ({res['n_dias']} calendar days). Half of the moves to Ready for Acceptance happened by "
+               f"**{mitad(a)}**, half of the moves to Done by **{mitad(b)}**. If both bars pile up on the last "
+               "days, the team sends work late; if Ready for Acceptance is spread out but Done piles up at the "
+               "end, acceptance happens late. Each ticket counts once per transition (its last time).")
 
 
 def componentes_tab(comp: pd.DataFrame, sin_cierre: bool):

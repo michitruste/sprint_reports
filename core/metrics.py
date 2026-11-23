@@ -77,6 +77,7 @@ DETAIL_COLUMNS = {
     "bloqueado_fin": "blocked_end", "num_sprints": "num_sprints", "sprints_carried": "sprints_carried",
     "entro_sprint": "entered_sprint", "horas_tras_inicio": "entered_hours_after_start",
     "salio_sprint": "left_sprint", "regla_24h": "rule_24h",
+    "entro_rfa": "entered_ready_for_acceptance", "rfa_a_done": "ready_for_acceptance_to_done",
 }
 
 
@@ -169,6 +170,48 @@ def _num_previos(d: pd.DataFrame, sufijo: str, actual: str, cfg: dict) -> pd.Ser
     return (num.fillna(1) - 1).clip(lower=0).astype(int)
 
 
+TRANS_RFA = "→ Ready for Acceptance"
+TRANS_DONE = "Ready for Acceptance → Done"
+
+
+def transiciones_por_dia(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Tickets in the sprint at close, counted by the sprint day on which they moved (last time) into
+    Ready for Acceptance and from Ready for Acceptance to Done. Day 1 = the day the sprint started
+    in Jira (or the start snapshot); calendar days up to the close snapshot.
+
+    Returns (one row per day: day, date, label, TRANS_RFA, TRANS_DONE) and a summary dict:
+    {TRANS_x: {"total", "antes" (before day 1), "ultimos2" (in the last 2 days), "mitad" (day by which
+    half of them happened)}, "dias_rfa_done": average days from Ready for Acceptance to Done, "con_datos"}.
+    """
+    t0, t_fin = d.attrs.get("t0"), d.attrs.get("t_fin")
+    vacio = (pd.DataFrame(columns=["day", "date", "label", TRANS_RFA, TRANS_DONE]), {"con_datos": False})
+    if t0 is None or t_fin is None or pd.isna(t0) or pd.isna(t_fin):
+        return vacio
+    dentro = d[d["en_cierre"]]
+    fechas = {TRANS_RFA: pd.to_datetime(dentro["entro_rfa"].replace("", None), errors="coerce"),
+              TRANS_DONE: pd.to_datetime(dentro["rfa_a_done"].replace("", None), errors="coerce")}
+    if not any(f.notna().any() for f in fechas.values()):
+        return vacio
+    dia0, n_dias = t0.normalize(), max((t_fin.normalize() - t0.normalize()).days + 1, 1)
+    dias = pd.DataFrame({"day": range(1, n_dias + 1)})
+    dias["date"] = [(dia0 + pd.Timedelta(days=i - 1)).date() for i in dias["day"]]
+    dias["label"] = [f"Day {i}<br>{pd.Timestamp(f).strftime('%a %d %b')}" for i, f in zip(dias["day"], dias["date"])]
+    res = {"con_datos": True}
+    for nombre, f in fechas.items():
+        dia = ((f.dt.normalize() - dia0).dt.days + 1).dropna().astype(int)
+        en_sprint = dia[(dia >= 1) & (dia <= n_dias)]
+        dias[nombre] = dias["day"].map(en_sprint.value_counts()).fillna(0).astype(int)
+        acum = en_sprint.sort_values().reset_index(drop=True)
+        res[nombre] = {"total": int(len(en_sprint)), "antes": int((dia < 1).sum()),
+                       "ultimos2": int((en_sprint > n_dias - 2).sum()),
+                       "mitad": int(acum.iloc[(len(acum) - 1) // 2]) if len(acum) else None}
+    ambos = fechas[TRANS_RFA].notna() & fechas[TRANS_DONE].notna() & (fechas[TRANS_DONE] >= fechas[TRANS_RFA])
+    espera = (fechas[TRANS_DONE] - fechas[TRANS_RFA])[ambos].dt.total_seconds() / 86400
+    res["dias_rfa_done"] = round(float(espera.mean()), 1) if len(espera) else None
+    res["n_dias"] = n_dias
+    return dias, res
+
+
 def margenes_24h(cfg: dict) -> tuple[float, float]:
     """(hours after the sprint start in which an added ticket still counts as committed,
         hours before closing in which a ticket taken out of the sprint still counts as carry over).
@@ -194,7 +237,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     cols = ["key", "summary", "issue_type", "status", "categoria", "assignee", "reporter", "sprints",
             "componente", "num_sprints", "bloqueado", "bloqueado_desde", "dias_bloqueado",
             "verificando_desde", "dias_verificando", "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority",
-            "entro_sprint", "salio_sprint", "sprint_inicio"]
+            "entro_sprint", "salio_sprint", "sprint_inicio", "entro_rfa", "rfa_a_done"]
     s = s[[c for c in cols if c in s.columns]].add_suffix("_ini").rename(columns={"key_ini": "key"})
     e = e[[c for c in cols if c in e.columns]].add_suffix("_fin").rename(columns={"key_fin": "key"})
     d = s.merge(e, on="key", how="outer", indicator=True)
@@ -247,6 +290,10 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     d["entro_sprint"] = entro_fin.where(entro_fin != "", texto("entro_sprint_ini"))
     salio = salio_fin.where(salio_fin != "", texto("salio_sprint_ini"))
     d["salio_sprint"] = salio.where(~d["en_cierre"] | dentro, "")
+    # transitions (Jira history): from the close snapshot if the ticket is there, else from the start one
+    for c in ("entro_rfa", "rfa_a_done"):
+        d[c] = texto(f"{c}_fin").where(d["en_cierre"], texto(f"{c}_ini"))
+    d.attrs["t0"], d.attrs["t_fin"] = t0, t_fin  # sprint start / close moment, for the transitions chart
 
     cat_fin = d["categoria_fin"].fillna("")
     d["f_committed"] = d["en_inicio"]
@@ -340,6 +387,9 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
     composicion = pd.DataFrame(
         [{"grupo": g, "segmento": sg, "tickets": int(((d["segmento"] == sg) & d[mask]).sum())}
          for g, mask in ((GRP_COMMITTED, "f_committed"), (GRP_ADDED, "f_added")) for sg in SEGMENTOS])
+
+    # --- page 2: transitions by day (any -> Ready for Acceptance, Ready for Acceptance -> Done)
+    transiciones, trans_res = transiciones_por_dia(d) if not sin_cierre else (pd.DataFrame(), {})
 
     # --- page 2: breakdown by status
     def agg(mask_col, df_mask):
@@ -469,7 +519,7 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
     return {"summary": summary, "formulas": formulas, "detalle": d, "composicion": composicion, "estados": status,
             "componentes": componentes, "blockers": blockers, "verifying": verifying,
             "carry_over": carry,
-            "carry_in": carry_in}
+            "carry_in": carry_in, "transiciones": transiciones, "transiciones_resumen": trans_res}
 
 
 # ------------------------------------------------------------------ history

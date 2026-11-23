@@ -19,6 +19,8 @@ TIPO_ALIAS = {"start": "inicio", "close": "cierre", "mid": "intermedio", "mid-sp
 
 # Status category whose tickets get the "Verifying" page (time in verification + last comment).
 CAT_VERIFYING = "Verifying"
+# Categories of the transitions chart (page 2): any -> Ready for Acceptance, Ready for Acceptance -> Done
+CAT_RFA, CAT_DONE = "Ready for Acceptance", "Done"
 
 COLUMNAS = [
     "sprint", "snapshot_tipo", "snapshot_ts", "key", "summary", "issue_type",
@@ -32,6 +34,8 @@ COLUMNAS = [
     "entro_sprint", "salio_sprint",
     # when the current sprint started in Jira (for the 24 h rule of the report)
     "sprint_inicio",
+    # last move into Ready for Acceptance (from another category) and last move Ready for Acceptance -> Done
+    "entro_rfa", "rfa_a_done",
 ]
 
 
@@ -179,7 +183,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
             "updated": (fl.get("updated") or "")[:19],
             "resolutiondate": (fl.get("resolutiondate") or "")[:19],
             "parent": (fl.get("parent") or {}).get("key", ""),
-            "entro_sprint": "", "salio_sprint": "", "sprint_inicio": "",
+            "entro_sprint": "", "salio_sprint": "", "sprint_inicio": "", "entro_rfa": "", "rfa_a_done": "",
         })
     df = pd.DataFrame(rows, columns=[c for c in COLUMNAS if c not in ("sprint", "snapshot_tipo", "snapshot_ts")])
     return df
@@ -204,6 +208,30 @@ def _blocked_since(histories: list[dict], cfg: dict) -> str:
                 if nuevos & blocked_labels:
                     last = h["created"]
     return last[:19]
+
+
+def transiciones(histories: list[dict], cfg: dict, estados: dict | None = None, hasta=None) -> tuple[str, str]:
+    """(last time the ticket moved into Ready for Acceptance from another category,
+        last time it moved from Ready for Acceptance to Done), local "YYYY-MM-DD HH:MM:SS" or "".
+    `estados` = {status name in lowercase: Jira statusCategory key} for statuses not in the mapping;
+    `hasta` = UTC Timestamp: changes after it are ignored (rebuilt snapshots)."""
+    lookup, estados = status_lookup(cfg), estados or {}
+    cat = lambda n: categoria_de(n, estados.get(str(n).lower(), ""), lookup) if n else ""
+    rfa = done = None
+    for h in histories or []:
+        t = pd.to_datetime(h.get("created"), utc=True, errors="coerce")
+        if pd.isna(t) or (hasta is not None and t > hasta):
+            continue
+        for item in h.get("items", []) or []:
+            if str(item.get("field", "")).lower() != "status":
+                continue
+            de, a = cat(item.get("fromString")), cat(item.get("toString"))
+            if a == CAT_RFA and de != CAT_RFA and (rfa is None or t > rfa):
+                rfa = t
+            if de == CAT_RFA and a == CAT_DONE and (done is None or t > done):
+                done = t
+    txt = lambda t: t.to_pydatetime().astimezone().strftime("%Y-%m-%d %H:%M:%S") if t is not None else ""
+    return txt(rfa), txt(done)
 
 
 def _category_since(histories: list[dict], cfg: dict, categoria: str) -> str:
@@ -447,7 +475,8 @@ def load_snapshot(path: str | Path) -> pd.DataFrame:
     # old snapshots have story_points: no longer used
     df = df.drop(columns=["story_points"], errors="ignore")
     df["num_sprints"] = pd.to_numeric(df["num_sprints"], errors="coerce").fillna(0).astype(int)
-    for c in ("verificando_desde", "dias_verificando", "entro_sprint", "salio_sprint", "sprint_inicio"):  # older
+    for c in ("verificando_desde", "dias_verificando", "entro_sprint", "salio_sprint", "sprint_inicio",
+              "entro_rfa", "rfa_a_done"):  # columns that older snapshots lack
         if c not in df:
             df[c] = ""
     for c in ("dias_bloqueado", "dias_verificando"):
