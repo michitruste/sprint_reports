@@ -316,12 +316,6 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
     tot = status["tickets_end"].sum()
     status["pct_tickets_end"] = status["tickets_end"] / tot if tot else 0.0
 
-    flujo = pd.crosstab(d.loc[d["f_committed"], "categoria_ini"],
-                        d.loc[d["f_committed"], "categoria_fin"].fillna("(removed)"))
-    _ord = lambda idx: [c for c in orden if c in idx] + [c for c in idx if c not in orden]
-    flujo = flujo.reindex(index=_ord(list(flujo.index)), columns=_ord(list(flujo.columns)))
-    flujo.index.name, flujo.columns.name = "start -> end", None
-
     # --- page 3: breakdown by component
     comp_rows = []
     comps = list(cfg.get("componentes", {}).get("valores", []))
@@ -430,7 +424,7 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         blockers, verifying, carry, carry_in = (x.drop(columns="Component") for x in (blockers, verifying, carry, carry_in))
         d = d.drop(columns="componente", errors="ignore")
     return {"summary": summary, "formulas": formulas, "detalle": d, "composicion": composicion, "estados": status,
-            "flujo": flujo, "componentes": componentes, "blockers": blockers, "verifying": verifying,
+            "componentes": componentes, "blockers": blockers, "verifying": verifying,
             "carry_over": carry,
             "carry_in": carry_in}
 

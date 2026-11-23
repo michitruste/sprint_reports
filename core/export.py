@@ -139,7 +139,6 @@ def to_excel(rep: dict) -> bytes:
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
         resumen.to_excel(xw, sheet_name="1 Sprint Summary", index=False)
         rep["estados"].to_excel(xw, sheet_name="2 By status", index=False)
-        rep["flujo"].to_excel(xw, sheet_name="2b Flow start-close")
         if len(rep["componentes"]):
             rep["componentes"].to_excel(xw, sheet_name="3 By component", index=False)
         rep["blockers"].to_excel(xw, sheet_name="4 Blockers", index=False)
@@ -198,7 +197,7 @@ def _bars(rows: list[tuple[str, list[float]]], series: list[str], unit="tickets"
 def _stack(comp: pd.DataFrame, corchetes: bool = True, s: dict | None = None, meta=None) -> str:
     """Stacked bars (HTML/CSS) of committed and added scope (status category at close), on one shared
     scale. Segments too thin to print their number are listed after the bar. On the committed bar:
-    Engineering done band above, committed carry over band below, shared stretch outlined."""
+    Engineering done band above, committed carry over band below."""
     grupos = [g for g in (GRP_COMMITTED, GRP_ADDED) if comp.loc[comp["grupo"] == g, "tickets"].sum() > 0]
     if not grupos:
         return "<p class='muted'>No tickets.</p>"
@@ -229,9 +228,6 @@ def _stack(comp: pd.DataFrame, corchetes: bool = True, s: dict | None = None, me
                 abajo = (f"<div class='band down' style='margin-left:{ent / n * 100:.2f}%;width:{carry / n * 100:.2f}%;"
                          f"background:{COLOR_CARRY}'><span style='color:{COLOR_CARRY}'>Committed carry over {carry}"
                          f" · {carry / n:.0%}</span></div>")
-            if eng > ent and carry:  # Verifying counts in both: outline it
-                bloques += (f"<div class='ovl' style='left:{ent / n * 100:.2f}%;width:{(eng - ent) / n * 100:.2f}%'"
-                            f" title='Counts in Engineering done and in carry over'></div>")
         alto = " style='padding-top:32px'" if arriba else ""  # label level with the bar, below the band
         filas.append(f"<div class='srow'><div class='lbl'{alto}>{html.escape(g)} · {tot[g]}</div>"
                      f"<div><div style='width:{tot[g] / escala * 100:.1f}%'>{arriba}<div class='stack'>{bloques}</div>"
@@ -345,7 +341,7 @@ th{{font-weight:600;color:var(--ink2);position:sticky;top:0;background:var(--car
 .band span{{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:13px;font-weight:600}}
 .band.up{{margin:24px 0 3px}} .band.up span{{bottom:8px}}
 .band.down{{margin:3px 0 26px}} .band.down span{{top:8px}}
-.ovl{{position:absolute;top:-2px;bottom:-2px;border:1.5px dotted #888;border-radius:4px;box-sizing:border-box}}
+
 .seg{{flex:none;border-radius:4px;border-right:2px solid var(--bg);display:flex;align-items:center;padding-left:6px;
 font-size:12px;font-weight:600;white-space:nowrap}}
 .seg:last-child{{border-right:0}}
@@ -365,8 +361,6 @@ Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
 
 <h2>2 · Breakdown by status</h2>
 <div class="grid2"><div>{est_bars}</div><div>{_table(est, pct_cols=['pct_tickets_end'])}</div></div>
-<h3 class="muted" style="font-size:14px;margin-top:18px">Flow of committed tickets (row = status at start, column = status at close)</h3>
-{_table(rep['flujo'].reset_index())}
 
 {comp_html}
 <h2>{num['bl']} · Blockers dashboard ({len(rep['blockers'])})</h2>

@@ -101,7 +101,7 @@ def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True, s: dict | None 
 
     Shows that Delivered and Engineering done are *parts* of Committed, not separate bars.
     Brackets (with the summary `s`): above, Engineering done; below, committed carry over.
-    Segments too thin to read are listed at the end of their bar.
+    Segments too thin to show their number are listed under the chart.
     """
     grupos = [g for g in (GRP_COMMITTED, GRP_ADDED) if comp.loc[comp["grupo"] == g, "tickets"].sum() > 0]
     if not grupos:
@@ -126,16 +126,16 @@ def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True, s: dict | None 
             text=[str(v) if v and not delgado(v) else "" for v in vals], textposition="inside",
             insidetextanchor="start", textfont=dict(color=tinta, size=13), customdata=[[f"{p:.0%}"] for p in share],
             hovertemplate=f"%{{y}}<br><b>{sg}</b>: %{{x}} tickets (%{{customdata[0]}})<extra></extra>")
-    # thin segments: listed after the bar so a single ticket is never invisible
+    # thin segments: listed under the chart (never cut by the next column) so a single ticket is never invisible
+    chicos = []
     for g in grupos:
         c = comp[comp["grupo"] == g].set_index("segmento")["tickets"]
-        chicos = [f"{sg} {int(c[sg])}" for sg in SEGMENTOS if delgado(int(c[sg]))]
-        if chicos:
-            fig.add_annotation(x=tot[g], y=ylab[g], xref="x", yref="y", xanchor="left", xshift=6, showarrow=False,
-                               text="+ " + " · ".join(chicos), font=dict(size=12, color="rgba(128,128,128,.95)"))
+        lista = [f"{sg} **{int(c[sg])}**" for sg in SEGMENTOS if delgado(int(c[sg]))]
+        if lista:
+            chicos.append(f"{g}: " + " · ".join(lista))
 
     # bands over the committed bar (row 0 of the axis): Engineering done above (green),
-    # committed carry over below (orange); the stretch they share (Verifying) is outlined
+    # committed carry over below (orange)
     bargap = 0.5 if len(grupos) > 1 else 0.6
     medio = (1 - bargap) / 2  # half the bar thickness, in axis units
     if corchetes and GRP_COMMITTED in grupos and s:
@@ -156,9 +156,6 @@ def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True, s: dict | None 
         banda(0, eng, True, COLOR_ENG, f"<b>Engineering done {eng}</b> · {eng / n:.0%}"
               + (f" (target {meta:.0%})" if meta else ""))
         banda(entregado, entregado + carry, False, COLOR_CARRY, f"<b>Committed carry over {carry}</b> · {carry / n:.0%}")
-        if eng > entregado and carry:  # Verifying counts in both: outline it
-            fig.add_shape(type="rect", xref="x", yref="y", x0=entregado, x1=eng, y0=-medio, y1=medio,
-                          line=dict(color="rgba(128,128,128,.95)", width=1.5, dash="dot"), layer="above")
 
     fig.update_layout(barmode="stack", bargap=bargap,
                       height=240 + 90 * len(grupos), margin=dict(l=10, r=20, t=40, b=90),
@@ -168,11 +165,11 @@ def compromiso_chart(comp: pd.DataFrame, corchetes: bool = True, s: dict | None 
                                   traceorder="normal", itemclick=False, itemdoubleclick=False),
                       plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)",
                       uniformtext=dict(minsize=11, mode="hide"))
-    hay_chicos = any(a.xanchor == "left" for a in fig.layout.annotations)
-    fig.update_xaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, title_text="tickets",
-                     range=[0, escala * 1.3] if hay_chicos else None)  # room for the thin-segment labels
+    fig.update_xaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, title_text="tickets")
     fig.update_yaxes(autorange="reversed", showgrid=False)
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    if chicos:
+        st.caption("Blocks too small to show their number — " + "  |  ".join(chicos))
 
 
 def pct(v):
@@ -345,7 +342,7 @@ def pagina_reporte():
                 st.caption("Each bar is the total; the blocks show the status category of each ticket "
                            + ("to date." if intermedio else "at close.")
                            + " Blocked = flagged or in the Blocked category (and not yet in verification). "
-                             "Very small blocks are listed at the end of their bar.",
+                             "Very small blocks are listed under the chart.",
                            help="**Committed** = tickets in the start snapshot. **Added** = in the sprint at close "
                                 "but not at start. **Removed from sprint** = committed but no longer in the sprint "
                                 "at close.")
@@ -369,7 +366,7 @@ def pagina_reporte():
         if sin_cierre:
             bar_chart(list(est["category"]), {"Start": list(est["tickets_start"])}, unit=" tickets")
             st.dataframe(est[["category", "tickets_start"]], hide_index=True, use_container_width=True)
-            st.caption("The start vs close comparison and the flow between statuses appear with the close snapshot.")
+            st.caption("The start vs close comparison appears with the close snapshot.")
         else:
             bar_chart(list(est["category"]), {"Start": list(est["tickets_start"]),
                                               "Close": list(est["tickets_end"])}, unit=" tickets")
@@ -377,9 +374,6 @@ def pagina_reporte():
                        .rename(columns={"pct_tickets_end": "% tickets at close"})
             st.dataframe(vista, hide_index=True, use_container_width=True,
                          column_config={"% tickets at close": st.column_config.NumberColumn(format="%.1f%%")})
-            st.subheader("Flow of committed tickets")
-            st.caption("Row = category at start · column = category at close · value = tickets")
-            st.dataframe(rep["flujo"], use_container_width=True)
 
     # ---------------------------------------------------------------- 3
     if "By component" in tabs:
