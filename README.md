@@ -109,12 +109,12 @@ of the start snapshot that were taken out of the sprint, with the date they left
 shows how many left in the last 24 h before closing.
 
 **Transitions chart** (page 2 · By status): on which day of the sprint the tickets moved **into Ready for
-Acceptance** (from any status) and **from Ready for Acceptance to Done**, as grouped bars (x = sprint day, from the
+Acceptance** (from any status) and **from Ready for Acceptance to Done**, as cumulative lines (x = sprint day, from the
 day the sprint started in Jira to the close / mid-sprint snapshot, calendar days; y = tickets). Each ticket counts
 once per transition, its last time (a ticket that went back and forth counts on the last day it got there). Above
-it: how many got there, the share in the last 2 days and the average days in Ready for Acceptance. If both bars pile
-up on the last days the team sends work late; if Ready for Acceptance is spread out but Done piles up at the end,
-acceptance happens late. The dates come from the Jira history (snapshots taken from now on with
+it: how many got there, the share in the last 2 days and the average days in Ready for Acceptance. If both lines stay
+flat and jump on the last days the team sends work late; if Ready for Acceptance rises steadily but Done jumps at
+the end, acceptance happens late. The dates come from the Jira history (snapshots taken from now on with
 `carry_in_con_historial: true`, or rebuilt sprints) and are also in the Excel (sheet *2b Transitions by day*), the
 HTML report and `ticket_detail.csv`.
 

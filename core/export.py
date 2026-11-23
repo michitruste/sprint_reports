@@ -162,29 +162,38 @@ SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#62
 
 
 def _transiciones_html(rep: dict) -> str:
-    """Page 2: tickets moved into Ready for Acceptance / from it to Done, per sprint day (bars + summary)."""
+    """Page 2: cumulative tickets moved into Ready for Acceptance / from it to Done, per sprint day (SVG lines)."""
     tr, res = rep.get("transiciones"), rep.get("transiciones_resumen") or {}
     if tr is None or not res.get("con_datos"):
         return ""
-    tope = max(int(tr[TRANS_RFA].max()), int(tr[TRANS_DONE].max()), 1)
     colores = {TRANS_RFA: "#2a78d6", TRANS_DONE: "#eb6834"}  # same colors as the app chart
-    col = lambda r: "".join(
-        f"<div title='{html.escape(n)}: {int(r[n])}' style='width:12px;height:{int(r[n]) / tope * 110:.0f}px;"
-        f"background:{colores[n]};border-radius:2px 2px 0 0'></div>" for n in (TRANS_RFA, TRANS_DONE))
-    barras = "".join(
-        f"<div style='display:flex;flex-direction:column;align-items:center;gap:2px;min-width:34px'>"
-        f"<div style='font-size:11px'>{int(r[TRANS_RFA])} · {int(r[TRANS_DONE])}</div>"
-        f"<div style='display:flex;align-items:flex-end;gap:2px;height:112px'>{col(r)}</div>"
-        f"<div class='muted' style='font-size:11px'>D{int(r['day'])}</div></div>" for _, r in tr.iterrows())
+    acum = {n: tr[n].cumsum().tolist() for n in colores}
+    n, tope = len(tr), max(max(acum[TRANS_RFA]), max(acum[TRANS_DONE]), 1)
+    W, H, L, B, T = 720, 220, 34, 26, 16  # size and left / bottom / top margins
+    x = lambda i: L + (i * (W - L - 12) / max(n - 1, 1))
+    y = lambda v: T + (H - T - B) * (1 - v / tope)
+    rejilla = "".join(f"<line x1='{L}' x2='{W - 12}' y1='{y(v):.1f}' y2='{y(v):.1f}' stroke='#8884' stroke-width='1'/>"
+                      f"<text x='{L - 6}' y='{y(v) + 4:.1f}' font-size='10' text-anchor='end' fill='currentColor'>"
+                      f"{v:g}</text>" for v in sorted({0, round(tope / 2), tope}))
+    dias = "".join(f"<text x='{x(i):.1f}' y='{H - 8}' font-size='10' text-anchor='middle' fill='currentColor'>"
+                   f"D{int(d)}</text>" for i, d in enumerate(tr["day"]))
+    lineas = ""
+    for nombre, col in colores.items():
+        pts = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(acum[nombre]))
+        lineas += f"<polyline points='{pts}' fill='none' stroke='{col}' stroke-width='2.5'/>"
+        lineas += "".join(f"<circle cx='{x(i):.1f}' cy='{y(v):.1f}' r='3' fill='{col}'><title>D{int(tr['day'].iloc[i])} · "
+                          f"{html.escape(nombre)}: {v:g}</title></circle>" for i, v in enumerate(acum[nombre]))
+        lineas += (f"<text x='{x(n - 1) + 4:.1f}' y='{y(acum[nombre][-1]) - 6:.1f}' font-size='11' font-weight='600' "
+                   f"text-anchor='end' fill='{col}'>{acum[nombre][-1]:g}</text>")
     a, b = res[TRANS_RFA], res[TRANS_DONE]
     resumen = (f"Reached Ready for Acceptance: <b>{a['total']}</b> ({a['ultimos2']} in the last 2 days) · "
                f"Ready for Acceptance → Done: <b>{b['total']}</b> ({b['ultimos2']} in the last 2 days)"
                + (f" · average days in Ready for Acceptance: <b>{res['dias_rfa_done']}</b>"
                   if res.get("dias_rfa_done") is not None else ""))
-    leyenda = "".join(f"<span><i style='background:{c}'></i>{html.escape(n)}</span>" for n, c in colores.items())
+    leyenda = "".join(f"<span><i style='background:{c}'></i>{html.escape(n_)}</span>" for n_, c in colores.items())
     return (f"<h3 class='muted' style='font-size:14px;margin-top:18px'>When tickets reach Ready for Acceptance "
-            f"and Done (tickets per sprint day; D1 = sprint start)</h3><div class='legend'>{leyenda}</div>"
-            f"<div style='display:flex;gap:6px;align-items:flex-end;overflow-x:auto'>{barras}</div>"
+            f"and Done (cumulative tickets per sprint day; D1 = sprint start)</h3><div class='legend'>{leyenda}</div>"
+            f"<svg viewBox='0 0 {W} {H}' style='width:100%;max-width:{W}px;height:auto'>{rejilla}{dias}{lineas}</svg>"
             f"<p class='muted' style='font-size:12px'>{resumen}</p>")
 
 

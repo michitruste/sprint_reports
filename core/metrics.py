@@ -390,6 +390,7 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
 
     # --- page 2: transitions by day (any -> Ready for Acceptance, Ready for Acceptance -> Done)
     transiciones, trans_res = transiciones_por_dia(d) if not sin_cierre else (pd.DataFrame(), {})
+    d.attrs.clear()  # internal dates only for the line above (Streamlit cannot show tables with them)
 
     # --- page 2: breakdown by status
     def agg(mask_col, df_mask):

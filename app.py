@@ -378,7 +378,7 @@ def pagina_reporte():
                        .rename(columns={"pct_tickets_end": "% tickets at close"})
             st.dataframe(vista, hide_index=True, use_container_width=True,
                          column_config={"% tickets at close": st.column_config.NumberColumn(format="%.1f%%")})
-            transiciones_tab(rep, intermedio)
+            transiciones_tab(rep)
 
     # ---------------------------------------------------------------- 3
     if "By component" in tabs:
@@ -495,9 +495,13 @@ def pagina_reporte():
                      })
 
 
-def transiciones_tab(rep: dict, intermedio: bool):
-    """Page 2: on which sprint day tickets reached Ready for Acceptance, and went from it to Done."""
-    st.subheader("When tickets reach Ready for Acceptance and Done")
+def transiciones_tab(rep: dict):
+    """Page 2: on which sprint day tickets reached Ready for Acceptance, and went from it to Done (cumulative)."""
+    st.subheader("When tickets reach Ready for Acceptance and Done",
+                 help="Cumulative tickets by sprint day (Day 1 = the day the sprint started in Jira, up to the close or "
+                      "mid-sprint snapshot). A line that stays flat and jumps at the end means late moves: Ready for "
+                      "Acceptance late = the team sends work late; Done late = acceptance happens late. Each ticket "
+                      "counts once per transition (its last time).")
     tr, res = rep.get("transiciones"), rep.get("transiciones_resumen") or {}
     if tr is None or not res.get("con_datos"):
         st.info("No transition dates in these snapshots. They come from the Jira history: snapshots taken from now "
@@ -521,14 +525,18 @@ def transiciones_tab(rep: dict, intermedio: bool):
                 help="A high share means acceptance (the customer) moves tickets to Done at the end.")
     k[4].metric("Days to accept", "—" if res["dias_rfa_done"] is None else res["dias_rfa_done"],
                 help="Average days from entering Ready for Acceptance to Done, for tickets with both moves.")
-    bar_chart(list(tr["label"]), {TRANS_RFA: list(tr[TRANS_RFA]), TRANS_DONE: list(tr[TRANS_DONE])},
-              unit=" tickets", height=360)
-    mitad = lambda r: f"day {r['mitad']}" if r["mitad"] else "—"
-    st.caption(f"Day 1 = the day the sprint started; the last day is the {'mid-sprint' if intermedio else 'close'} "
-               f"snapshot ({res['n_dias']} calendar days). Half of the moves to Ready for Acceptance happened by "
-               f"**{mitad(a)}**, half of the moves to Done by **{mitad(b)}**. If both bars pile up on the last "
-               "days, the team sends work late; if Ready for Acceptance is spread out but Done piles up at the "
-               "end, acceptance happens late. Each ticket counts once per transition (its last time).")
+    fig = go.Figure()
+    for i, serie in enumerate((TRANS_RFA, TRANS_DONE)):
+        y = tr[serie].cumsum()  # cumulative: tickets that had got there by each sprint day
+        fig.add_scatter(x=tr["label"], y=y, name=serie, mode="lines+markers+text", text=[f"{v:g}" for v in y],
+                        textposition="top center", line=dict(color=SERIES[i], width=3), marker=dict(size=7),
+                        hovertemplate=f"%{{x}}<br>{serie}: %{{y}} tickets<extra></extra>")
+    fig.update_layout(height=380, margin=dict(l=10, r=20, t=40, b=10), legend=dict(orientation="h", y=1.12, x=0),
+                      plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)", hovermode="x unified")
+    fig.update_xaxes(type="category", showgrid=False)
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, rangemode="tozero",
+                     title_text="tickets (cumulative)")
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
 
 def componentes_tab(comp: pd.DataFrame, sin_cierre: bool):
