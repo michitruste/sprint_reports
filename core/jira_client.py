@@ -175,6 +175,10 @@ class JiraClient:
     def statuses(self) -> list[dict]:
         return self._req("GET", "/rest/api/2/status")
 
+    def project_statuses(self, project_key: str) -> list[dict]:
+        """Every status of the project's workflows, per issue type: [{name, statuses: [{name, statusCategory}]}]."""
+        return self._req("GET", f"/rest/api/2/project/{project_key}/statuses")
+
     # ------------------------------------------------------------ comments
     def comments(self, key: str) -> list[dict]:
         data = self._req("GET", f"/rest/api/2/issue/{key}/comment",

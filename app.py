@@ -54,7 +54,8 @@ if env.get("APP_PASSWORD") and not st.session_state.get("auth_ok"):
 # ------------------------------------------------------------------ team
 # Widgets whose state belongs to one team: cleared when the team changes.
 ESTADO_POR_EQUIPO = ["hist_sprints", "rebuild_sel", "rebuild_modo", "rebuild_tol", "blk_editor", "estados_ed",
-                     "form_ed", "estados_extra", "estados_carga"]
+                     "form_ed", "estados_extra", "estados_carga",
+                     "estados_aviso"]
 raw_cfg = load_raw_config()
 EQUIPOS = {t["id"]: t["nombre"] for t in list_teams(raw_cfg)}
 if st.session_state.get("_equipo_pendiente") in EQUIPOS:  # just created / chosen from Settings
@@ -1131,8 +1132,10 @@ def pagina_config():
         cat_jira_guardada = {str(k).lower(): v for k, v in (c.get("estados_jira") or {}).items()}
         if "estados_extra" in st.session_state:  # just loaded from the filter: replaces the saved list
             rows = st.session_state["estados_extra"]
-            st.info(f"{len(rows)} statuses loaded from the filter. Review the categories and press **Save statuses**.",
-                    icon=":material/info:")
+            st.info(f"{len(rows)} statuses loaded from the workflows of the filter's projects. Review the "
+                    "categories and press **Save statuses**.", icon=":material/info:")
+            if st.session_state.get("estados_aviso"):
+                st.warning(st.session_state["estados_aviso"])
         else:
             rows = [{"Jira status": s, "Jira category": cat_jira_guardada.get(str(s).lower(), ""), "Category": b}
                     for b, ss in (c.get("mapeo_estados") or {}).items() for s in ss or []]
@@ -1148,17 +1151,47 @@ def pagina_config():
                                     "Report category", options=buckets, required=True)})
         a, b = st.columns(2)
         if b.button("Load statuses found in the filter", icon=":material/playlist_add:"):
+            st.session_state.pop("estados_aviso", None)
             try:
-                issues = client_from_env(c).search(build_jql(c, "SPRINT"), ["status"], 100)
+                cli = client_from_env(c)
+                issues = cli.search(build_jql(c, "SPRINT"), ["status", "project", "issuetype"], 100)
                 actual = status_lookup(c)
-                vistos = {}
-                for it in issues:
-                    stt = it["fields"]["status"]
+                por_nombre = {x.lower(): x for x in buckets}
+                vistos, fallos = {}, []
+
+                def _agrega(stt: dict):
+                    nombre = str(stt.get("name", "")).strip()
+                    if not nombre or nombre.lower() in {k.lower() for k in vistos}:
+                        return
                     cat = JIRA_CAT.get((stt.get("statusCategory") or {}).get("key", ""), "In Progress")
-                    previa = actual.get(stt["name"].lower())
-                    vistos[stt["name"]] = {"Jira status": stt["name"], "Jira category": cat,
-                                           "Category": previa if previa in buckets else
-                                           (cat if cat in buckets else buckets[0] if buckets else cat)}
+                    # saved mapping > report category with the same name (Verifying, Blocked...) > Jira category
+                    previa = actual.get(nombre.lower())
+                    categoria = (previa if previa in buckets else por_nombre.get(nombre.lower())
+                                 or (cat if cat in buckets else buckets[0] if buckets else cat))
+                    vistos[nombre] = {"Jira status": nombre, "Jira category": cat, "Category": categoria}
+
+                proyectos, tipos = set(), set()
+                for it in issues:
+                    fl = it["fields"]
+                    _agrega(fl["status"])
+                    proyectos.add((fl.get("project") or {}).get("key", ""))
+                    tipos.add(str((fl.get("issuetype") or {}).get("name", "")).lower())
+                # every status of the workflows of those projects (for the issue types in the filter),
+                # not only the statuses that have tickets right now
+                for pk in sorted(p for p in proyectos if p):
+                    try:
+                        por_tipo = cli.project_statuses(pk)
+                    except Exception as e:
+                        fallos.append(f"{pk}: {e}")
+                        continue
+                    usados = [t for t in por_tipo if str(t.get("name", "")).lower() in tipos] or por_tipo
+                    for t_ in usados:
+                        for stt in t_.get("statuses") or []:
+                            _agrega(stt)
+                if fallos:
+                    st.session_state["estados_aviso"] = ("Could not read the workflow statuses of "
+                                                         + "; ".join(fallos) + ". Only statuses with tickets "
+                                                         "were loaded for those projects.")
                 if not vistos:
                     st.warning("The filter returned no tickets: nothing loaded.")
                 else:
@@ -1202,6 +1235,7 @@ def pagina_config():
             bq.update(por_estado=por_estado, por_flag=por_flag,
                       labels=[x.strip() for x in lbls.split(",") if x.strip()])
             st.session_state.pop("estados_extra", None)
+            st.session_state.pop("estados_aviso", None)
             st.session_state["estados_carga"] = st.session_state.get("estados_carga", 0) + 1  # fresh table
             guardar(c)
 
