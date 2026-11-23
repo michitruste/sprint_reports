@@ -256,6 +256,29 @@ def transiciones_por_dia(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     return dias, res
 
 
+def ideales_transiciones(tr: pd.DataFrame, res: dict) -> dict[str, list[float]]:
+    """Reference ("ideal") lines for the page-2 charts, one value per working day:
+    - TRANS_RFA: the tickets that reached Ready for Acceptance, sent evenly every day (0 -> total).
+    - TRANS_DONE: the same total accepted evenly one day behind, so both lines close at the end.
+    - EN_RFA (with status history): the gap between those two = about one day of work waiting, down to 0
+      at the close.
+    - EN_DONE (with status history): Done growing evenly from day 1 up to everything that was in the
+      review stage (Ready for Acceptance + Done) at the close, i.e. all of it accepted."""
+    n = len(tr)
+    if not n or not res.get("con_datos"):
+        return {}
+    i = np.arange(1, n + 1)
+    total = res[TRANS_RFA]["total"]
+    rfa = total * i / n
+    done = total * (i - 1) / (n - 1) if n > 1 else rfa
+    out = {TRANS_RFA: rfa, TRANS_DONE: done}
+    if res.get("con_historial"):
+        out[EN_RFA] = rfa - done
+        ini, fin = float(tr[EN_DONE].iloc[0]), float(tr[EN_TOTAL].iloc[-1])
+        out[EN_DONE] = ini + (fin - ini) * (i - 1) / (n - 1) if n > 1 else np.array([fin])
+    return {k: [round(float(v), 2) for v in vals] for k, vals in out.items()}
+
+
 def margenes_24h(cfg: dict) -> tuple[float, float]:
     """(hours after the sprint start in which an added ticket still counts as committed,
         hours before closing in which a ticket taken out of the sprint still counts as carry over).

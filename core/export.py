@@ -8,7 +8,7 @@ from datetime import datetime
 import pandas as pd
 
 from .config import data_dir, data_root, list_teams, load_raw_config, normaliza_sprint
-from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA,
+from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones,
                       SEGMENTOS, build_report, detail_table, format_value, history)
 from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, opciones_sprint
 
@@ -162,9 +162,10 @@ SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#62
 
 
 def _svg_lineas(dias: list, series: dict) -> str:
-    """Simple SVG line chart: x = sprint days (D1, D2...), series = {name: (color, values)}."""
+    """Simple SVG line chart: x = sprint days (D1, D2...), series = {name: (color, values[, ideal])}; ideal
+    series are dashed, without points or end label."""
     n = len(dias)
-    tope = max([max(v) for _, v in series.values() if len(v)] + [1])
+    tope = max([max(sp[1]) for sp in series.values() if len(sp[1])] + [1])
     W, H, L, B, T = 720, 220, 34, 26, 16  # size and left / bottom / top margins
     x = lambda i: L + (i * (W - L - 12) / max(n - 1, 1))
     y = lambda v: T + (H - T - B) * (1 - v / tope)
@@ -173,14 +174,19 @@ def _svg_lineas(dias: list, series: dict) -> str:
                   f"{v:g}</text>" for v in sorted({0, round(tope / 2), tope}))
     svg += "".join(f"<text x='{x(i):.1f}' y='{H - 8}' font-size='10' text-anchor='middle' fill='currentColor'>"
                    f"D{int(d)}</text>" for i, d in enumerate(dias))
-    for nombre, (col, vals) in series.items():
+    for nombre, sp in series.items():
+        col, vals = sp[0], sp[1]
         pts = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(vals))
+        if len(sp) > 2 and sp[2]:  # ideal line
+            svg += (f"<polyline points='{pts}' fill='none' stroke='{col}' stroke-width='1.5' "
+                    f"stroke-dasharray='6 4' opacity='.7'/>")
+            continue
         svg += f"<polyline points='{pts}' fill='none' stroke='{col}' stroke-width='2.5'/>"
         svg += "".join(f"<circle cx='{x(i):.1f}' cy='{y(v):.1f}' r='3' fill='{col}'><title>D{int(dias[i])} · "
                        f"{html.escape(nombre)}: {v:g}</title></circle>" for i, v in enumerate(vals))
         svg += (f"<text x='{x(n - 1) + 4:.1f}' y='{y(vals[-1]) - 6:.1f}' font-size='11' font-weight='600' "
                 f"text-anchor='end' fill='{col}'>{vals[-1]:g}</text>")
-    leyenda = "".join(f"<span><i style='background:{c}'></i>{html.escape(n_)}</span>" for n_, (c, _) in series.items())
+    leyenda = "".join(f"<span><i style='background:{sp[0]}'></i>{html.escape(n_)}</span>" for n_, sp in series.items())
     return (f"<div class='legend'>{leyenda}</div>"
             f"<svg viewBox='0 0 {W} {H}' style='width:100%;max-width:{W}px;height:auto'>{svg}</svg>")
 
@@ -191,16 +197,20 @@ def _transiciones_html(rep: dict) -> str:
     tr, res = rep.get("transiciones"), rep.get("transiciones_resumen") or {}
     if tr is None or not res.get("con_datos"):
         return ""
-    dias = tr["day"].tolist()
+    dias, ideal = tr["day"].tolist(), ideales_transiciones(tr, res)
     series = {TRANS_RFA: ("#2a78d6", tr[TRANS_RFA].cumsum().tolist()),  # same colors as the app chart
-              TRANS_DONE: ("#eb6834", tr[TRANS_DONE].cumsum().tolist())}
+              TRANS_DONE: ("#eb6834", tr[TRANS_DONE].cumsum().tolist()),
+              f"Ideal {TRANS_RFA}": ("#2a78d6", ideal[TRANS_RFA], True),
+              f"Ideal {TRANS_DONE}": ("#eb6834", ideal[TRANS_DONE], True)}
+    delta = int(tr[TRANS_RFA].sum() - tr[TRANS_DONE].sum())
     a, b = res[TRANS_RFA], res[TRANS_DONE]
     resumen = (f"Reached Ready for Acceptance: <b>{a['total']}</b> ({a['ultimos2']} in the last 2 days, "
                f"average <b>{a['promedio']:g}</b> per day) · "
                f"Ready for Acceptance → Done: <b>{b['total']}</b> ({b['ultimos2']} in the last 2 days, "
                f"average <b>{b['promedio']:g}</b> per day)"
                + (f" · average working days in Ready for Acceptance: <b>{res['dias_rfa_done']}</b>"
-                  if res.get("dias_rfa_done") is not None else ""))
+                  if res.get("dias_rfa_done") is not None else "")
+               + f" · gap at the end (Δ, sent and not accepted yet): <b>{delta}</b>")
     out = (f"<h3 class='muted' style='font-size:14px;margin-top:18px'>When tickets reach Ready for Acceptance "
            f"and Done (cumulative tickets per working day, Mon–Fri; D1 = sprint start)</h3>{_svg_lineas(dias, series)}"
            f"<p class='muted' style='font-size:12px'>{resumen}</p>")
@@ -208,7 +218,9 @@ def _transiciones_html(rep: dict) -> str:
         out += (f"<h3 class='muted' style='font-size:14px;margin-top:18px'>Tickets in Ready for Acceptance and Done "
                 f"each working day (at the end of the day)</h3>"
                 + _svg_lineas(dias, {EN_RFA: ("#2a78d6", tr[EN_RFA].tolist()), EN_DONE: ("#eb6834", tr[EN_DONE].tolist()),
-                                    "Total in review stage": ("#1baf7a", tr[EN_TOTAL].tolist())}))
+                                    "Total in review stage": ("#1baf7a", tr[EN_TOTAL].tolist()),
+                                    f"Ideal {EN_RFA}": ("#2a78d6", ideal[EN_RFA], True),
+                                    f"Ideal {EN_DONE}": ("#eb6834", ideal[EN_DONE], True)}))
     return out
 
 

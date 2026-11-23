@@ -114,13 +114,18 @@ day the sprint started in Jira to the close / mid-sprint snapshot, **working day
 left out and a move on a weekend counts on the next working day; y = tickets). Each ticket counts
 once per transition, its last time (a ticket that went back and forth counts on the last day it got there). Above
 it: how many got there, the share in the last 2 working days and the average working days in Ready for Acceptance,
-plus one sentence with the reading of the chart; the shaded band marks the last 2 days. Below it, a bar chart shows
+plus one sentence with the reading of the chart; the shaded band marks the last 2 days. The area between the two
+lines is shaded and the gap at the end is marked (**Δ**: tickets sent to acceptance and not accepted yet; hover shows
+it every day). The **dashed lines are the ideal**: the same tickets sent evenly every day and accepted one day later,
+so both lines stay close and meet at the end. Below it, a bar chart shows
 the same moves **per day** (not cumulative), with the **average per working day** of each one as a dashed line
 (total ÷ working days). If both lines stay
 flat and jump on the last days the team sends work late; if Ready for Acceptance rises steadily but Done jumps at
 the end, acceptance happens late. A second line chart shows how many tickets **were** in Ready for Acceptance and in Done at the
 end of each working day (a ticket counts every day it stays there), from each ticket's status timeline
-(`historial_estados`); its green line is both together (all the work in the review stage).
+(`historial_estados`); its green line is both together (all the work in the review stage). Its dashed ideal lines:
+Ready for Acceptance holds about one day of work and empties by the close, and Done grows evenly up to everything that
+was in the review stage at the close.
 The dates come from the Jira history (snapshots taken from now on with
 `carry_in_con_historial: true`, or rebuilt sprints) and are also in the Excel (sheet *2b Transitions by day*), the
 HTML report and `ticket_detail.csv`.

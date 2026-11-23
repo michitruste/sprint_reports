@@ -19,7 +19,7 @@ from core.config import (build_jql, create_team, data_root, default_team, delete
                          save_env, save_raw_config, set_default_team, uses_components, data_dir, BASE_DIR,
                          PATRON_SPRINT_DEFAULT, JIRA_CAT, status_lookup)
 from core.export import export_powerbi, to_excel, to_html
-from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
+from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
 from core.reconstruct import (MODOS_GRUPO, armar_jql_reconstruccion, catalogo_sprints, jql_filtro, reconstruir,
                               sprints_del_grupo, sprints_reconstruibles)
@@ -513,7 +513,7 @@ def _mostrar_dias(fig: go.Figure, tr: pd.DataFrame, ytitulo: str, height: int = 
             fig.add_annotation(x=i - 0.5, y=1, yref="paper", yanchor="bottom", text="weekend", showarrow=False,
                                font=dict(size=10, color=gris))
     fig.update_layout(height=height, margin=dict(l=10, r=margen_der, t=60, b=10),
-                      legend=dict(orientation="h", y=1.12, x=0, yanchor="bottom"),
+                      legend=dict(orientation="h", y=1.12, x=0, yanchor="bottom", traceorder="normal"),
                       plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)", hovermode="x unified")
     fig.update_xaxes(type="category", showgrid=False)
     fig.update_yaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, rangemode="tozero",
@@ -521,22 +521,31 @@ def _mostrar_dias(fig: go.Figure, tr: pd.DataFrame, ytitulo: str, height: int = 
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
 
-def _lineas_dias(tr: pd.DataFrame, series: list[tuple], ytitulo: str, height: int = 380, ultimos2: bool = False):
-    """Line chart by working day. series = [(name, values, color, width)], drawn and listed in the legend in
-    order (put a wide total first: it stays underneath and a thinner line that runs along it is still seen).
-    Only the last value of each line is labelled, once per value (hover shows every day)."""
+def _lineas_dias(tr: pd.DataFrame, series: list[dict]) -> go.Figure:
+    """Line chart by working day. Each series: {nombre, y, color, ancho=2.5, ideal=False, relleno=None,
+    orden}. Drawn in list order (a wide total first stays underneath; a series with `relleno` (a fill color)
+    shades the area down to the series drawn just before it); `orden` sets the legend order. Ideal series
+    are dashed, without markers or labels; the others label only their last value, once per value."""
     x, n = list(tr["label"]), len(tr)
     fig, etiquetados = go.Figure(), set()
-    for rango, (nombre, y, color, ancho) in enumerate(series):
-        y = [float(v) for v in y]
+    for k, s in enumerate(series):
+        y = [float(v) for v in s["y"]]
+        ancho, ideal = s.get("ancho", 2.5), s.get("ideal", False)
+        relleno = dict(fill="tonexty", fillcolor=s["relleno"]) if s.get("relleno") else {}
+        if ideal:
+            fig.add_scatter(x=x, y=y, name=s["nombre"], mode="lines", legendrank=s.get("orden", k) + 1000,
+                            line=dict(color=s["color"], width=1.8, dash="dash"), opacity=.7,
+                            hovertemplate=f"{s['nombre']}: %{{y:.1f}}<extra></extra>", **relleno)
+            continue
         etiqueta = n and y[-1] not in etiquetados
         etiquetados.add(y[-1])
-        fig.add_scatter(x=x, y=y, name=nombre, mode="lines+markers+text",
+        fig.add_scatter(x=x, y=y, name=s["nombre"], mode="lines+markers+text",
                         text=[""] * (n - 1) + [f"{y[-1]:g}" if etiqueta else ""], textposition="middle right",
-                        textfont=dict(color=color, size=14), line=dict(color=color, width=ancho),
+                        textfont=dict(color=s["color"], size=14), line=dict(color=s["color"], width=ancho),
                         marker=dict(size=9 if ancho > 3 else 5), cliponaxis=False, opacity=.7 if ancho > 3 else 1,
-                        legendrank=rango, hovertemplate=f"{nombre}: %{{y:.0f}}<extra></extra>")
-    _mostrar_dias(fig, tr, ytitulo, height, ultimos2)
+                        legendrank=s.get("orden", k), hovertemplate=f"{s['nombre']}: %{{y:.0f}}<extra></extra>",
+                        **relleno)
+    return fig
 
 
 def _barras_dias(tr: pd.DataFrame, series: list[tuple], ytitulo: str, height: int = 340):
@@ -560,19 +569,22 @@ def _barras_dias(tr: pd.DataFrame, series: list[tuple], ytitulo: str, height: in
 
 def transiciones_tab(rep: dict):
     """Page 2: on which working day tickets reached Ready for Acceptance, and went from it to Done (cumulative
-    and per day, with the average per day), and how many were in each stage every day."""
+    and per day, with the average per day), and how many were in each stage every day; with ideal lines."""
     st.subheader("When tickets reach Ready for Acceptance and Done",
                  help="Cumulative tickets by working day (Mon–Fri; Day 1 = the first working day of the sprint, up "
                       "to the close or mid-sprint snapshot; a move on a weekend counts on the next working day). "
                       "A line that stays flat and jumps at the end means late moves: Ready for Acceptance late = "
                       "the team sends work late; Done late = acceptance happens late. Each ticket counts once per "
-                      "transition (its last time).")
+                      "transition (its last time). The shaded area is the gap between the two lines (Δ): tickets "
+                      "sent to acceptance and not accepted yet. Dashed lines = ideal: the same tickets sent evenly "
+                      "every day and accepted one day later, so both lines stay close and meet at the end.")
     tr, res = rep.get("transiciones"), rep.get("transiciones_resumen") or {}
     if tr is None or not res.get("con_datos"):
         st.info("No transition dates in these snapshots. They come from the Jira history: snapshots taken from now "
                 "on (with `carry_in_con_historial: true`) or rebuilt sprints.", icon=":material/info:")
         return
     a, b, n = res[TRANS_RFA], res[TRANS_DONE], res["n_dias"]
+    ideal = ideales_transiciones(tr, res)
     pct = lambda x, n: f"{x / n:.0%}" if n else "—"
     k = st.columns(5)
     k[0].metric("→ Ready for Acc.", a["total"],
@@ -591,6 +603,8 @@ def transiciones_tab(rep: dict):
     k[4].metric("Days to accept", "—" if res["dias_rfa_done"] is None else res["dias_rfa_done"],
                 help="Average working days (weekends not counted) from entering Ready for Acceptance to Done, for "
                      "tickets with both moves.")
+    rfa, done = tr[TRANS_RFA].cumsum(), tr[TRANS_DONE].cumsum()
+    delta = rfa - done
     # one plain-language sentence with the reading of the chart
     if a["total"]:
         lectura = (f"**{a['total']} tickets** reached Ready for Acceptance during the sprint: half of them by "
@@ -599,10 +613,27 @@ def transiciones_tab(rep: dict):
             lectura += " :orange[Most of the work arrived late in the sprint.]"
         elif n >= 4 and a["mitad"] <= n / 2:
             lectura += " :green[Work arrived at a steady pace.]"
+        lectura += f" Gap at the end (Δ): **{delta.iloc[-1]:g}** sent and not accepted yet"
+        lectura += (f"; the widest was **{delta.max():g}**, on "
+                    f"{pd.Timestamp(tr.at[delta.idxmax(), 'date']).strftime('%a %d %b')}."
+                    if delta.max() > delta.iloc[-1] else ".")
         st.markdown(f":material/lightbulb: {lectura}")
-    _lineas_dias(tr, [(TRANS_RFA, tr[TRANS_RFA].cumsum(), SERIES[0], 2.5),
-                      (TRANS_DONE, tr[TRANS_DONE].cumsum(), SERIES[1], 2.5)],
-                 "tickets (cumulative)", ultimos2=True)
+    fig = _lineas_dias(tr, [
+        # Done first so the shading of → Ready for Acceptance fills down to it (the gap)
+        dict(nombre=TRANS_DONE, y=done, color=SERIES[1], orden=1),
+        dict(nombre=TRANS_RFA, y=rfa, color=SERIES[0], orden=0, relleno="rgba(42,120,214,.13)"),
+        dict(nombre=f"Ideal {TRANS_RFA}", y=ideal[TRANS_RFA], color=SERIES[0], ideal=True, orden=0),
+        dict(nombre=f"Ideal {TRANS_DONE}", y=ideal[TRANS_DONE], color=SERIES[1], ideal=True, orden=1)])
+    fig.add_scatter(x=list(tr["label"]), y=list(delta), name="Δ gap", mode="lines", line=dict(width=0),
+                    showlegend=False, hovertemplate="Δ gap (sent, not accepted yet): %{y}<extra></extra>")
+    if delta.iloc[-1]:  # bracket with the gap at the last day
+        fig.add_annotation(x=n - 1, y=rfa.iloc[-1], ax=n - 1, ay=done.iloc[-1], xref="x", yref="y", axref="x",
+                           ayref="y", text="", showarrow=True, arrowhead=0, arrowside="end+start",
+                           arrowcolor="rgba(128,128,128,.8)", arrowwidth=1.5, standoff=6, startstandoff=6)
+        fig.add_annotation(x=n - 1, y=(rfa.iloc[-1] + done.iloc[-1]) / 2, xanchor="left", xshift=28,
+                           text=f"<b>Δ {delta.iloc[-1]:g}</b>", showarrow=False,
+                           font=dict(size=13, color="rgba(128,128,128,1)"))
+    _mostrar_dias(fig, tr, "tickets (cumulative)", ultimos2=True, margen_der=80)
 
     # flow: how many moved each day, against the sprint average
     st.subheader("Tickets moved to Ready for Acceptance and Done per day",
@@ -625,7 +656,9 @@ def transiciones_tab(rep: dict):
                       "last day: at the moment of the snapshot). Unlike the charts above, a ticket counts every day it "
                       "stays there. Ready for Acceptance growing while Done stays flat means acceptance is not "
                       "keeping up; Done includes tickets that got there without going through Ready for Acceptance. "
-                      "The green line is both together: all the work in the review stage.")
+                      "The green line is both together: all the work in the review stage. Dashed lines = ideal: "
+                      "Ready for Acceptance holds about one day of work and empties by the close; Done grows evenly "
+                      "up to everything that was in the review stage at the close (all of it accepted).")
     if not res.get("con_historial"):
         st.info("No status history in these snapshots: it comes from snapshots taken from now on or sprints "
                 "rebuilt again.", icon=":material/info:")
@@ -637,10 +670,13 @@ def transiciones_tab(rep: dict):
         lectura += (f" The most in Ready for Acceptance at once: **{tr.at[pico, EN_RFA]}**, on "
                     f"{pd.Timestamp(tr.at[pico, 'date']).strftime('%a %d %b')}.")
     st.markdown(f":material/lightbulb: {lectura}")
-    _lineas_dias(tr, [("Total in review stage", tr[EN_TOTAL], VERDE, 7),
-                      (EN_RFA, tr[EN_RFA], SERIES[0], 2.5),
-                      (EN_DONE, tr[EN_DONE], SERIES[1], 2.5)],
-                 "tickets", height=360)
+    fig = _lineas_dias(tr, [
+        dict(nombre="Total in review stage", y=tr[EN_TOTAL], color=VERDE, ancho=7),
+        dict(nombre=EN_RFA, y=tr[EN_RFA], color=SERIES[0]),
+        dict(nombre=EN_DONE, y=tr[EN_DONE], color=SERIES[1]),
+        dict(nombre=f"Ideal {EN_RFA}", y=ideal[EN_RFA], color=SERIES[0], ideal=True, orden=1),
+        dict(nombre=f"Ideal {EN_DONE}", y=ideal[EN_DONE], color=SERIES[1], ideal=True, orden=2)])
+    _mostrar_dias(fig, tr, "tickets", height=380)
 
 
 def componentes_tab(comp: pd.DataFrame, sin_cierre: bool):
