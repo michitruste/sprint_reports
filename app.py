@@ -17,9 +17,9 @@ from core import demo
 from core.config import (build_jql, create_team, data_root, default_team, delete_team, has_filter, list_teams,
                          load_config, load_env, load_raw_config, normaliza_sprint, parse_filter_id, save_config,
                          save_env, save_raw_config, set_default_team, uses_components, data_dir, BASE_DIR,
-                         PATRON_SPRINT_DEFAULT)
+                         PATRON_SPRINT_DEFAULT, JIRA_CAT, status_lookup)
 from core.export import export_powerbi, to_excel, to_html
-from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, EN_DONE, EN_RFA, TRANS_DONE, TRANS_RFA, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
+from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
 from core.reconstruct import (MODOS_GRUPO, armar_jql_reconstruccion, catalogo_sprints, jql_filtro, reconstruir,
                               sprints_del_grupo, sprints_reconstruibles)
@@ -29,6 +29,7 @@ from core.snapshots import (extract, client_from_env, list_snapshots, load_notes
                             NOTAS_COLS, TIPO_LABEL)
 
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+VERDE = SERIES[2]  # page 2: total in the review stage (Ready for Acceptance + Done)
 
 st.set_page_config(page_title="Sprint Report", page_icon=str(BASE_DIR / "assets" / "icon.png"), layout="wide")
 env = load_env()
@@ -53,7 +54,7 @@ if env.get("APP_PASSWORD") and not st.session_state.get("auth_ok"):
 # ------------------------------------------------------------------ team
 # Widgets whose state belongs to one team: cleared when the team changes.
 ESTADO_POR_EQUIPO = ["hist_sprints", "rebuild_sel", "rebuild_modo", "rebuild_tol", "blk_editor", "estados_ed",
-                     "form_ed", "estados_extra"]
+                     "form_ed", "estados_extra", "estados_carga"]
 raw_cfg = load_raw_config()
 EQUIPOS = {t["id"]: t["nombre"] for t in list_teams(raw_cfg)}
 if st.session_state.get("_equipo_pendiente") in EQUIPOS:  # just created / chosen from Settings
@@ -495,19 +496,82 @@ def pagina_reporte():
                      })
 
 
+def _mostrar_dias(fig: go.Figure, tr: pd.DataFrame, ytitulo: str, height: int = 380, ultimos2: bool = False,
+                  margen_der: int = 40):
+    """Common look of the page-2 charts by working day: a dotted divider where a weekend was skipped and,
+    optionally, the last 2 days shaded."""
+    n, gris = len(tr), "rgba(128,128,128,.6)"
+    if ultimos2 and n > 2:
+        fig.add_vrect(x0=n - 2.5, x1=n - 0.5, fillcolor="rgba(128,128,128,.10)", line_width=0, layer="below")
+        fig.add_annotation(x=n - 1.5, y=1, yref="paper", yanchor="top", text="last 2 days", showarrow=False,
+                           font=dict(size=11, color=gris))
+    fechas = pd.to_datetime(tr["date"])
+    for i in range(1, n):
+        if (fechas.iloc[i] - fechas.iloc[i - 1]).days > 1:
+            fig.add_vline(x=i - 0.5, line=dict(color=gris, dash="dot", width=1))
+            fig.add_annotation(x=i - 0.5, y=1, yref="paper", yanchor="bottom", text="weekend", showarrow=False,
+                               font=dict(size=10, color=gris))
+    fig.update_layout(height=height, margin=dict(l=10, r=margen_der, t=60, b=10),
+                      legend=dict(orientation="h", y=1.12, x=0, yanchor="bottom"),
+                      plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)", hovermode="x unified")
+    fig.update_xaxes(type="category", showgrid=False)
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, rangemode="tozero",
+                     title_text=ytitulo)
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+
+
+def _lineas_dias(tr: pd.DataFrame, series: list[tuple], ytitulo: str, height: int = 380, ultimos2: bool = False):
+    """Line chart by working day. series = [(name, values, color, width)], drawn and listed in the legend in
+    order (put a wide total first: it stays underneath and a thinner line that runs along it is still seen).
+    Only the last value of each line is labelled, once per value (hover shows every day)."""
+    x, n = list(tr["label"]), len(tr)
+    fig, etiquetados = go.Figure(), set()
+    for rango, (nombre, y, color, ancho) in enumerate(series):
+        y = [float(v) for v in y]
+        etiqueta = n and y[-1] not in etiquetados
+        etiquetados.add(y[-1])
+        fig.add_scatter(x=x, y=y, name=nombre, mode="lines+markers+text",
+                        text=[""] * (n - 1) + [f"{y[-1]:g}" if etiqueta else ""], textposition="middle right",
+                        textfont=dict(color=color, size=14), line=dict(color=color, width=ancho),
+                        marker=dict(size=9 if ancho > 3 else 5), cliponaxis=False, opacity=.7 if ancho > 3 else 1,
+                        legendrank=rango, hovertemplate=f"{nombre}: %{{y:.0f}}<extra></extra>")
+    _mostrar_dias(fig, tr, ytitulo, height, ultimos2)
+
+
+def _barras_dias(tr: pd.DataFrame, series: list[tuple], ytitulo: str, height: int = 340):
+    """Grouped bars by working day, series = [(name, values, color, average per day)], with each average as
+    a dashed line of the same color, labelled at its right end."""
+    x, n = list(tr["label"]), len(tr)
+    fig = go.Figure()
+    for nombre, y, color, _ in series:
+        y = [int(v) for v in y]
+        fig.add_bar(x=x, y=y, name=nombre, marker_color=color, text=[v if v else "" for v in y],
+                    textposition="outside", cliponaxis=False, hovertemplate=f"{nombre}: %{{y}}<extra></extra>")
+    proms = [p for *_, p in series]
+    for nombre, _, color, prom in series:
+        fig.add_shape(type="line", x0=-0.5, x1=n - 0.5, y0=prom, y1=prom, line=dict(color=color, width=2, dash="dash"))
+        arriba = prom >= max(proms)  # two close averages: the higher label goes up, the other down
+        fig.add_annotation(x=n - 0.5, y=prom, xanchor="left", yanchor="bottom" if arriba else "top",
+                           text=f"avg {prom:g}/day", showarrow=False, font=dict(size=12, color=color))
+    fig.update_layout(barmode="group", bargap=0.3)
+    _mostrar_dias(fig, tr, ytitulo, height, margen_der=90)
+
+
 def transiciones_tab(rep: dict):
-    """Page 2: on which sprint day tickets reached Ready for Acceptance, and went from it to Done (cumulative)."""
+    """Page 2: on which working day tickets reached Ready for Acceptance, and went from it to Done (cumulative
+    and per day, with the average per day), and how many were in each stage every day."""
     st.subheader("When tickets reach Ready for Acceptance and Done",
-                 help="Cumulative tickets by sprint day (Day 1 = the day the sprint started in Jira, up to the close or "
-                      "mid-sprint snapshot). A line that stays flat and jumps at the end means late moves: Ready for "
-                      "Acceptance late = the team sends work late; Done late = acceptance happens late. Each ticket "
-                      "counts once per transition (its last time).")
+                 help="Cumulative tickets by working day (Mon–Fri; Day 1 = the first working day of the sprint, up "
+                      "to the close or mid-sprint snapshot; a move on a weekend counts on the next working day). "
+                      "A line that stays flat and jumps at the end means late moves: Ready for Acceptance late = "
+                      "the team sends work late; Done late = acceptance happens late. Each ticket counts once per "
+                      "transition (its last time).")
     tr, res = rep.get("transiciones"), rep.get("transiciones_resumen") or {}
     if tr is None or not res.get("con_datos"):
         st.info("No transition dates in these snapshots. They come from the Jira history: snapshots taken from now "
                 "on (with `carry_in_con_historial: true`) or rebuilt sprints.", icon=":material/info:")
         return
-    a, b = res[TRANS_RFA], res[TRANS_DONE]
+    a, b, n = res[TRANS_RFA], res[TRANS_DONE], res["n_dias"]
     pct = lambda x, n: f"{x / n:.0%}" if n else "—"
     k = st.columns(5)
     k[0].metric("→ Ready for Acc.", a["total"],
@@ -516,50 +580,66 @@ def transiciones_tab(rep: dict):
                                                               "started." if a["antes"] else ""))
     k[1].metric("… in the last 2 days", pct(a["ultimos2"], a["total"]), f"{a['ultimos2']} tickets",
                 delta_color="off", delta_arrow="off",
-                help="A high share means the team sends work to acceptance at the end of the sprint.")
+                help="Last 2 working days. A high share means the team sends work to acceptance at the end of the sprint.")
     k[2].metric("Accepted → Done", b["total"],
                 help="Accepted: tickets whose last move from Ready for Acceptance to Done happened during the sprint."
                      + (f" {b['antes']} more before the sprint started." if b["antes"] else ""))
     k[3].metric("… in the last 2 days", pct(b["ultimos2"], b["total"]), f"{b['ultimos2']} tickets",
                 delta_color="off", delta_arrow="off",
-                help="A high share means acceptance (the customer) moves tickets to Done at the end.")
+                help="Last 2 working days. A high share means acceptance (the customer) moves tickets to Done at the end.")
     k[4].metric("Days to accept", "—" if res["dias_rfa_done"] is None else res["dias_rfa_done"],
-                help="Average days from entering Ready for Acceptance to Done, for tickets with both moves.")
-    fig = go.Figure()
-    for i, serie in enumerate((TRANS_RFA, TRANS_DONE)):
-        y = tr[serie].cumsum()  # cumulative: tickets that had got there by each sprint day
-        fig.add_scatter(x=tr["label"], y=y, name=serie, mode="lines+markers+text", text=[f"{v:g}" for v in y],
-                        textposition="top center", line=dict(color=SERIES[i], width=3), marker=dict(size=7), cliponaxis=False,
-                        hovertemplate=f"%{{x}}<br>{serie}: %{{y}} tickets<extra></extra>")
-    fig.update_layout(height=380, margin=dict(l=10, r=30, t=50, b=10), legend=dict(orientation="h", y=1.15, x=0),
-                      plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)", hovermode="x unified")
-    fig.update_xaxes(type="category", showgrid=False)
-    fig.update_yaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, rangemode="tozero",
-                     title_text="tickets (cumulative)")
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+                help="Average working days (weekends not counted) from entering Ready for Acceptance to Done, for "
+                     "tickets with both moves.")
+    # one plain-language sentence with the reading of the chart
+    if a["total"]:
+        lectura = (f"**{a['total']} tickets** reached Ready for Acceptance during the sprint: half of them by "
+                   f"**day {a['mitad']} of {n}**, and **{pct(a['ultimos2'], a['total'])}** in the last 2 days.")
+        if n >= 4 and a["mitad"] > 0.6 * n:
+            lectura += " :orange[Most of the work arrived late in the sprint.]"
+        elif n >= 4 and a["mitad"] <= n / 2:
+            lectura += " :green[Work arrived at a steady pace.]"
+        st.markdown(f":material/lightbulb: {lectura}")
+    _lineas_dias(tr, [(TRANS_RFA, tr[TRANS_RFA].cumsum(), SERIES[0], 2.5),
+                      (TRANS_DONE, tr[TRANS_DONE].cumsum(), SERIES[1], 2.5)],
+                 "tickets (cumulative)", ultimos2=True)
+
+    # flow: how many moved each day, against the sprint average
+    st.subheader("Tickets moved to Ready for Acceptance and Done per day",
+                 help="Tickets that moved into Ready for Acceptance and from it to Done on each working day (same "
+                      "moves as the chart above, not cumulative). The dashed lines are the average per working day "
+                      "of the sprint (total ÷ working days): days far above it are the peaks of the sprint.")
+    pico = tr[TRANS_RFA].idxmax()
+    lectura = (f"On average **{a['promedio']:g} tickets per day** went to Ready for Acceptance and "
+               f"**{b['promedio']:g} per day** to Done.")
+    if tr[TRANS_RFA].max() > 0:
+        lectura += (f" Busiest day: **{pd.Timestamp(tr.at[pico, 'date']).strftime('%a %d %b')}**, with "
+                    f"**{tr.at[pico, TRANS_RFA]}** to Ready for Acceptance.")
+    st.markdown(f":material/lightbulb: {lectura}")
+    _barras_dias(tr, [(TRANS_RFA, tr[TRANS_RFA], SERIES[0], a["promedio"]),
+                      (TRANS_DONE, tr[TRANS_DONE], SERIES[1], b["promedio"])], "tickets per day")
 
     # stock: tickets that WERE in Ready for Acceptance / Done each day
     st.subheader("Tickets in Ready for Acceptance and Done each day",
-                 help="How many tickets were in Ready for Acceptance and in Done at the end of each sprint day (the "
-                      "last day: at the moment of the snapshot). Unlike the chart above, a ticket counts every day it "
+                 help="How many tickets were in Ready for Acceptance and in Done at the end of each working day (the "
+                      "last day: at the moment of the snapshot). Unlike the charts above, a ticket counts every day it "
                       "stays there. Ready for Acceptance growing while Done stays flat means acceptance is not "
-                      "keeping up; Done includes tickets that got there without going through Ready for Acceptance.")
+                      "keeping up; Done includes tickets that got there without going through Ready for Acceptance. "
+                      "The green line is both together: all the work in the review stage.")
     if not res.get("con_historial"):
         st.info("No status history in these snapshots: it comes from snapshots taken from now on or sprints "
                 "rebuilt again.", icon=":material/info:")
         return
-    fig = go.Figure()
-    for i, serie in enumerate((EN_RFA, EN_DONE)):  # same colors as the chart above (Ready for Acc. / Done)
-        y = tr[serie]
-        fig.add_scatter(x=tr["label"], y=y, name=serie, mode="lines+markers+text", text=[f"{v:g}" for v in y],
-                        textposition="top center", line=dict(color=SERIES[i], width=3), marker=dict(size=7),
-                        cliponaxis=False, hovertemplate=f"%{{x}}<br>{serie}: %{{y}} tickets<extra></extra>")
-    fig.update_layout(height=360, margin=dict(l=10, r=30, t=50, b=10), legend=dict(orientation="h", y=1.15, x=0),
-                      plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)", hovermode="x unified")
-    fig.update_xaxes(type="category", showgrid=False)
-    fig.update_yaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, rangemode="tozero",
-                     title_text="tickets")
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    fin, pico = tr.iloc[-1], tr[EN_RFA].idxmax()
+    lectura = (f"At the end: **{fin[EN_DONE]} in Done** and **{fin[EN_RFA]} in Ready for Acceptance** "
+               f"({fin[EN_TOTAL]} in the review stage).")
+    if tr[EN_RFA].max() > fin[EN_RFA]:
+        lectura += (f" The most in Ready for Acceptance at once: **{tr.at[pico, EN_RFA]}**, on "
+                    f"{pd.Timestamp(tr.at[pico, 'date']).strftime('%a %d %b')}.")
+    st.markdown(f":material/lightbulb: {lectura}")
+    _lineas_dias(tr, [("Total in review stage", tr[EN_TOTAL], VERDE, 7),
+                      (EN_RFA, tr[EN_RFA], SERIES[0], 2.5),
+                      (EN_DONE, tr[EN_DONE], SERIES[1], 2.5)],
+                 "tickets", height=360)
 
 
 def componentes_tab(comp: pd.DataFrame, sin_cierre: bool):
@@ -1045,27 +1125,61 @@ def pagina_config():
     # ----------------------------------------------------------- statuses
     with t[2]:
         buckets = list(c.get("orden_categorias", []))
-        st.caption("Map each Jira status to a report category. You can add rows (+ button below).")
-        rows = [{"Jira status": s, "Category": b} for b, ss in (c.get("mapeo_estados") or {}).items() for s in ss or []]
-        if "estados_extra" in st.session_state:
-            ya = {r["Jira status"].lower() for r in rows}
-            rows += [r for r in st.session_state["estados_extra"] if r["Jira status"].lower() not in ya]
-        ed = st.data_editor(pd.DataFrame(rows, columns=["Jira status", "Category"]), num_rows="dynamic",
-                            use_container_width=True, hide_index=True, key="estados_ed",
-                            column_config={"Category": st.column_config.SelectboxColumn(options=buckets, required=True)})
+        st.caption("Map each Jira status to a report category. Only the statuses loaded with **Load statuses "
+                   "found in the filter** are saved; statuses not in the table fall back to their Jira category.")
+        cols_est = ["Jira status", "Jira category", "Category"]
+        cat_jira_guardada = {str(k).lower(): v for k, v in (c.get("estados_jira") or {}).items()}
+        if "estados_extra" in st.session_state:  # just loaded from the filter: replaces the saved list
+            rows = st.session_state["estados_extra"]
+            st.info(f"{len(rows)} statuses loaded from the filter. Review the categories and press **Save statuses**.",
+                    icon=":material/info:")
+        else:
+            rows = [{"Jira status": s, "Jira category": cat_jira_guardada.get(str(s).lower(), ""), "Category": b}
+                    for b, ss in (c.get("mapeo_estados") or {}).items() for s in ss or []]
+        ed = st.data_editor(pd.DataFrame(rows, columns=cols_est), num_rows="fixed",
+                            use_container_width=True, hide_index=True,
+                            key=f"estados_ed_{equipo}_{st.session_state.get('estados_carga', 0)}",
+                            column_config={
+                                "Jira status": st.column_config.TextColumn(disabled=True),
+                                "Jira category": st.column_config.TextColumn(
+                                    disabled=True, help="Status category in Jira (informative): To Do, "
+                                                        "In Progress or Done. Empty = not loaded yet."),
+                                "Category": st.column_config.SelectboxColumn(
+                                    "Report category", options=buckets, required=True)})
         a, b = st.columns(2)
         if b.button("Load statuses found in the filter", icon=":material/playlist_add:"):
             try:
                 issues = client_from_env(c).search(build_jql(c, "SPRINT"), ["status"], 100)
+                actual = status_lookup(c)
                 vistos = {}
                 for it in issues:
                     stt = it["fields"]["status"]
-                    cat = (stt.get("statusCategory") or {}).get("key", "")
-                    vistos[stt["name"]] = {"new": "To Do", "done": "Done"}.get(cat, "In Progress")
-                st.session_state["estados_extra"] = [{"Jira status": k, "Category": v} for k, v in vistos.items()]
-                st.rerun()
+                    cat = JIRA_CAT.get((stt.get("statusCategory") or {}).get("key", ""), "In Progress")
+                    previa = actual.get(stt["name"].lower())
+                    vistos[stt["name"]] = {"Jira status": stt["name"], "Jira category": cat,
+                                           "Category": previa if previa in buckets else
+                                           (cat if cat in buckets else buckets[0] if buckets else cat)}
+                if not vistos:
+                    st.warning("The filter returned no tickets: nothing loaded.")
+                else:
+                    orden_jira = list(JIRA_CAT.values())
+                    st.session_state["estados_extra"] = sorted(
+                        vistos.values(), key=lambda r: (orden_jira.index(r["Jira category"]), r["Jira status"].lower()))
+                    st.session_state["estados_carga"] = st.session_state.get("estados_carga", 0) + 1
+                    st.rerun()
             except Exception as e:
                 st.error(str(e))
+        with st.expander(":material/info: Jira status categories"):
+            st.markdown("Jira groups every status in one of three categories. They are informative here; the "
+                        "**Report category** is what the report uses. A status missing from the table is counted "
+                        "with the category in the right column.")
+            st.dataframe(pd.DataFrame([
+                {"Jira category": "To Do", "Jira key": "new", "Meaning": "Work not started",
+                 "Fallback report category": "To Do"},
+                {"Jira category": "In Progress", "Jira key": "indeterminate", "Meaning": "Work under way",
+                 "Fallback report category": "In Progress"},
+                {"Jira category": "Done", "Jira key": "done", "Meaning": "Work finished",
+                 "Fallback report category": "Done"}]), hide_index=True, use_container_width=True)
         st.markdown("**Blocked detection**")
         bq = c.setdefault("bloqueo", {})
         x1, x2 = st.columns(2)
@@ -1075,15 +1189,20 @@ def pagina_config():
         orden = st.text_input("Category order (comma separated)", ", ".join(buckets),
                               help="You can add new categories here, e.g. 'Code Review'")
         if a.button("Save statuses", icon=":material/save:", type="primary"):
-            mapa = {}
+            mapa, cats_jira = {}, {}
             for _, r in ed.dropna(subset=["Jira status", "Category"]).iterrows():
-                if str(r["Jira status"]).strip():
-                    mapa.setdefault(r["Category"], []).append(str(r["Jira status"]).strip())
+                nombre = str(r["Jira status"]).strip()
+                if nombre:
+                    mapa.setdefault(r["Category"], []).append(nombre)
+                    if str(r.get("Jira category") or "").strip():
+                        cats_jira[nombre] = str(r["Jira category"]).strip()
             c["mapeo_estados"] = mapa
+            c["estados_jira"] = cats_jira
             c["orden_categorias"] = [x.strip() for x in orden.split(",") if x.strip()]
             bq.update(por_estado=por_estado, por_flag=por_flag,
                       labels=[x.strip() for x in lbls.split(",") if x.strip()])
             st.session_state.pop("estados_extra", None)
+            st.session_state["estados_carga"] = st.session_state.get("estados_carga", 0) + 1  # fresh table
             guardar(c)
 
     # ------------------------------------------------------- components

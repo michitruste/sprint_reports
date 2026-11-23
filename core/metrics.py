@@ -24,6 +24,7 @@ import ast
 import operator as op
 import re
 
+import numpy as np
 import pandas as pd
 
 from .config import normaliza_sprint, uses_components
@@ -174,22 +175,42 @@ TRANS_RFA = "→ Ready for Acceptance"
 TRANS_DONE = "Ready for Acceptance → Done"
 EN_RFA = "In Ready for Acceptance"  # tickets that were in it at the end of each day (not moves)
 EN_DONE = "In Done"
+EN_TOTAL = "In review stage"  # EN_RFA + EN_DONE (a ticket is never in both at once)
+
+
+def _dias_habiles(f: pd.Series, habiles: pd.DatetimeIndex) -> pd.Series:
+    """Working-day number (1 = first working day) of each date. A weekend date counts on the next working
+    day (the last one if the sprint closes on a weekend). NaT stays NaN."""
+    fn = f.dropna().dt.normalize()
+    pos = habiles.searchsorted(fn.values) + 1
+    return pd.Series(pos, index=fn.index, dtype=float).clip(upper=len(habiles)).reindex(f.index)
+
+
+def _dias_laborables_entre(ini: pd.Series, fin: pd.Series) -> pd.Series:
+    """Days between two timestamps (fractional) minus the Saturdays and Sundays in between."""
+    cal = (fin - ini).dt.total_seconds() / 86400
+    a = ini.dt.normalize().values.astype("datetime64[D]")
+    b = fin.dt.normalize().values.astype("datetime64[D]")
+    fines = (b - a).astype(int) - np.busday_count(a, b)
+    return (cal - fines).clip(lower=0)
 
 
 def transiciones_por_dia(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     """Tickets in the sprint at close, counted by the sprint day on which they moved (last time) into
-    Ready for Acceptance and from Ready for Acceptance to Done. Day 1 = the day the sprint started
-    in Jira (or the start snapshot); calendar days up to the close snapshot.
+    Ready for Acceptance and from Ready for Acceptance to Done. Only working days (Mon-Fri): Day 1 = the
+    first working day from the sprint start in Jira (or the start snapshot) up to the close snapshot; a
+    move on a weekend counts on the next working day.
 
-    Also EN_RFA / EN_DONE: tickets that WERE in Ready for Acceptance / Done at the end of each day (the
-    last day: at the close / mid-sprint snapshot), from each ticket's status timeline.
+    Also EN_RFA / EN_DONE / EN_TOTAL: tickets that WERE in Ready for Acceptance / Done / either at the end
+    of each working day (the last day: at the close / mid-sprint snapshot), from each ticket's status timeline.
 
-    Returns (one row per day: day, date, label, TRANS_RFA, TRANS_DONE, EN_RFA, EN_DONE) and a summary dict:
-    {TRANS_x: {"total", "antes" (before day 1), "ultimos2" (in the last 2 days), "mitad" (day by which
-    half of them happened)}, "dias_rfa_done": average days from Ready for Acceptance to Done, "con_datos"}.
+    Returns (one row per day: day, date, label, TRANS_RFA, TRANS_DONE, EN_RFA, EN_DONE, EN_TOTAL)
+    and a summary dict: {TRANS_x: {"total", "antes" (before day 1), "ultimos2" (in the last 2 working days),
+    "mitad" (day by which half of them happened), "promedio" (moves per working day)}, "dias_rfa_done": average working days
+    from Ready for Acceptance to Done, "con_datos", "n_dias"}.
     """
     t0, t_fin = d.attrs.get("t0"), d.attrs.get("t_fin")
-    vacio = (pd.DataFrame(columns=["day", "date", "label", TRANS_RFA, TRANS_DONE, EN_RFA, EN_DONE]),
+    vacio = (pd.DataFrame(columns=["day", "date", "label", TRANS_RFA, TRANS_DONE, EN_RFA, EN_DONE, EN_TOTAL]),
              {"con_datos": False})
     if t0 is None or t_fin is None or pd.isna(t0) or pd.isna(t_fin):
         return vacio
@@ -199,28 +220,37 @@ def transiciones_por_dia(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     lineas = dentro["historial_estados"] if "historial_estados" in dentro else pd.Series("", index=dentro.index)
     if not any(f.notna().any() for f in fechas.values()) and not (lineas != "").any():
         return vacio
-    dia0, n_dias = t0.normalize(), max((t_fin.normalize() - t0.normalize()).days + 1, 1)
+    dia0, dia_fin = t0.normalize(), t_fin.normalize()
+    habiles = pd.bdate_range(dia0, dia_fin)  # Saturdays and Sundays are left out
+    if not len(habiles):  # sprint entirely on a weekend: keep the calendar days
+        habiles = pd.date_range(dia0, dia_fin)
+    n_dias = len(habiles)
     dias = pd.DataFrame({"day": range(1, n_dias + 1)})
-    dias["date"] = [(dia0 + pd.Timedelta(days=i - 1)).date() for i in dias["day"]]
-    dias["label"] = [f"Day {i}<br>{pd.Timestamp(f).strftime('%a %d %b')}" for i, f in zip(dias["day"], dias["date"])]
+    dias["date"] = [f.date() for f in habiles]
+    dias["label"] = [f"Day {i}<br>{f.strftime('%a %d %b')}" for i, f in zip(dias["day"], habiles)]
+    # in the sprint = from the sprint start day to the snapshot day
+    en_rango = lambda f: f.where((f.dt.normalize() >= dia0) & (f.dt.normalize() <= dia_fin))
     res = {"con_datos": True}
     for nombre, f in fechas.items():
-        dia = ((f.dt.normalize() - dia0).dt.days + 1).dropna().astype(int)
-        en_sprint = dia[(dia >= 1) & (dia <= n_dias)]
+        en_sprint = _dias_habiles(en_rango(f), habiles).dropna().astype(int)
         dias[nombre] = dias["day"].map(en_sprint.value_counts()).fillna(0).astype(int)
         acum = en_sprint.sort_values().reset_index(drop=True)
-        res[nombre] = {"total": int(len(en_sprint)), "antes": int((dia < 1).sum()),
+        res[nombre] = {"total": int(len(en_sprint)), "antes": int((f.dt.normalize() < dia0).sum()),
                        "ultimos2": int((en_sprint > n_dias - 2).sum()),
+                       "promedio": round(len(en_sprint) / n_dias, 1),
                        "mitad": int(acum.iloc[(len(acum) - 1) // 2]) if len(acum) else None}
-    # stock: in Ready for Acceptance at the end of each day (capped at the snapshot moment)
+    # stock: in Ready for Acceptance at the end of each working day; the last day at the snapshot moment
+    # (a close on a weekend then includes the weekend moves, like the cumulative chart)
     lineas = [l for l in lineas if l]
-    fin_dia = lambda dia: min(pd.Timestamp(dia) + pd.Timedelta(hours=23, minutes=59, seconds=59), t_fin)
-    estado_dia = [[categoria_en(l, fin_dia(f)) for l in lineas] for f in dias["date"]]
+    fin_dia = lambda i, f: t_fin if i == n_dias - 1 else \
+        min(pd.Timestamp(f) + pd.Timedelta(hours=23, minutes=59, seconds=59), t_fin)
+    estado_dia = [[categoria_en(l, fin_dia(i, f)) for l in lineas] for i, f in enumerate(dias["date"])]
     dias[EN_RFA] = [cats.count(CAT_RFA) for cats in estado_dia]
     dias[EN_DONE] = [cats.count(CAT_DONE) for cats in estado_dia]
+    dias[EN_TOTAL] = dias[EN_RFA] + dias[EN_DONE]
     res["con_historial"] = bool(lineas)
     ambos = fechas[TRANS_RFA].notna() & fechas[TRANS_DONE].notna() & (fechas[TRANS_DONE] >= fechas[TRANS_RFA])
-    espera = (fechas[TRANS_DONE] - fechas[TRANS_RFA])[ambos].dt.total_seconds() / 86400
+    espera = _dias_laborables_entre(fechas[TRANS_RFA][ambos], fechas[TRANS_DONE][ambos])
     res["dias_rfa_done"] = round(float(espera.mean()), 1) if len(espera) else None
     res["n_dias"] = n_dias
     return dias, res

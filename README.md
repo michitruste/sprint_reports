@@ -45,7 +45,7 @@ In **⚙️ Settings**:
 |---|---|
 | Connection | Type (Cloud/Server), URL, email and API token → **Test connection** |
 | Fields | Find the *Sprint* and *Flagged* field IDs with the search box |
-| Statuses | **Load statuses found in the filter** and map each one to its category |
+| Statuses | **Load statuses found in the filter** and map each one to its category (only the loaded statuses are saved; their Jira category is shown for reference) |
 | Components | Where Automation/Framework comes from (Components, Labels or a custom field) |
 | Metrics & formulas | What counts as Delivered / Engineering, targets and editable formulas |
 | Teams | Add teams, choose the default one, remove one (see section 5) |
@@ -110,12 +110,17 @@ shows how many left in the last 24 h before closing.
 
 **Transitions chart** (page 2 · By status): on which day of the sprint the tickets moved **into Ready for
 Acceptance** (from any status) and **from Ready for Acceptance to Done**, as cumulative lines (x = sprint day, from the
-day the sprint started in Jira to the close / mid-sprint snapshot, calendar days; y = tickets). Each ticket counts
+day the sprint started in Jira to the close / mid-sprint snapshot, **working days only**: Saturdays and Sundays are
+left out and a move on a weekend counts on the next working day; y = tickets). Each ticket counts
 once per transition, its last time (a ticket that went back and forth counts on the last day it got there). Above
-it: how many got there, the share in the last 2 days and the average days in Ready for Acceptance. If both lines stay
+it: how many got there, the share in the last 2 working days and the average working days in Ready for Acceptance,
+plus one sentence with the reading of the chart; the shaded band marks the last 2 days. Below it, a bar chart shows
+the same moves **per day** (not cumulative), with the **average per working day** of each one as a dashed line
+(total ÷ working days). If both lines stay
 flat and jump on the last days the team sends work late; if Ready for Acceptance rises steadily but Done jumps at
 the end, acceptance happens late. A second line chart shows how many tickets **were** in Ready for Acceptance and in Done at the
-end of each day (a ticket counts every day it stays there), from each ticket's status timeline (`historial_estados`).
+end of each working day (a ticket counts every day it stays there), from each ticket's status timeline
+(`historial_estados`); its green line is both together (all the work in the review stage).
 The dates come from the Jira history (snapshots taken from now on with
 `carry_in_con_historial: true`, or rebuilt sprints) and are also in the Excel (sheet *2b Transitions by day*), the
 HTML report and `ticket_detail.csv`.

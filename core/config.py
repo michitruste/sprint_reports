@@ -37,7 +37,7 @@ ENV_KEYS = ["JIRA_URL", "JIRA_EMAIL", "JIRA_TOKEN", "APP_PASSWORD"]
 TEAM_PATHS = [("jira", "filtro_id"), ("jira", "jql"), ("componentes",),
               ("reconstruccion", "boards"), ("reconstruccion", "jql_alcance"), ("app", "equipo")]
 # Dicts replaced as a whole by a team override instead of merged key by key.
-WHOLE_KEYS = {"mapeo_estados"}
+WHOLE_KEYS = {"mapeo_estados", "estados_jira"}
 _FALTA = object()
 
 
@@ -388,6 +388,10 @@ def normaliza_sprint(nombre, cfg: dict) -> str:
     if len(grupos) >= 2 and grupos[0].isdigit() and grupos[1].isdigit():
         return f"PI{int(grupos[0])}.{int(grupos[1])}"
     return re.sub(r"\s+", "", m.group(0)).upper()
+
+
+# Jira statusCategory key -> its name in Jira (informative column of the Statuses settings).
+JIRA_CAT = {"new": "To Do", "indeterminate": "In Progress", "done": "Done"}
 
 
 def status_lookup(cfg: dict) -> dict:

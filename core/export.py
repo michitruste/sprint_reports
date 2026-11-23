@@ -8,7 +8,7 @@ from datetime import datetime
 import pandas as pd
 
 from .config import data_dir, data_root, list_teams, load_raw_config, normaliza_sprint
-from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES, EN_DONE, EN_RFA, TRANS_DONE, TRANS_RFA,
+from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA,
                       SEGMENTOS, build_report, detail_table, format_value, history)
 from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, opciones_sprint
 
@@ -195,17 +195,20 @@ def _transiciones_html(rep: dict) -> str:
     series = {TRANS_RFA: ("#2a78d6", tr[TRANS_RFA].cumsum().tolist()),  # same colors as the app chart
               TRANS_DONE: ("#eb6834", tr[TRANS_DONE].cumsum().tolist())}
     a, b = res[TRANS_RFA], res[TRANS_DONE]
-    resumen = (f"Reached Ready for Acceptance: <b>{a['total']}</b> ({a['ultimos2']} in the last 2 days) · "
-               f"Ready for Acceptance → Done: <b>{b['total']}</b> ({b['ultimos2']} in the last 2 days)"
-               + (f" · average days in Ready for Acceptance: <b>{res['dias_rfa_done']}</b>"
+    resumen = (f"Reached Ready for Acceptance: <b>{a['total']}</b> ({a['ultimos2']} in the last 2 days, "
+               f"average <b>{a['promedio']:g}</b> per day) · "
+               f"Ready for Acceptance → Done: <b>{b['total']}</b> ({b['ultimos2']} in the last 2 days, "
+               f"average <b>{b['promedio']:g}</b> per day)"
+               + (f" · average working days in Ready for Acceptance: <b>{res['dias_rfa_done']}</b>"
                   if res.get("dias_rfa_done") is not None else ""))
     out = (f"<h3 class='muted' style='font-size:14px;margin-top:18px'>When tickets reach Ready for Acceptance "
-           f"and Done (cumulative tickets per sprint day; D1 = sprint start)</h3>{_svg_lineas(dias, series)}"
+           f"and Done (cumulative tickets per working day, Mon–Fri; D1 = sprint start)</h3>{_svg_lineas(dias, series)}"
            f"<p class='muted' style='font-size:12px'>{resumen}</p>")
     if res.get("con_historial"):
         out += (f"<h3 class='muted' style='font-size:14px;margin-top:18px'>Tickets in Ready for Acceptance and Done "
-                f"each day (at the end of the day)</h3>"
-                + _svg_lineas(dias, {EN_RFA: ("#2a78d6", tr[EN_RFA].tolist()), EN_DONE: ("#eb6834", tr[EN_DONE].tolist())}))
+                f"each working day (at the end of the day)</h3>"
+                + _svg_lineas(dias, {EN_RFA: ("#2a78d6", tr[EN_RFA].tolist()), EN_DONE: ("#eb6834", tr[EN_DONE].tolist()),
+                                    "Total in review stage": ("#1baf7a", tr[EN_TOTAL].tolist())}))
     return out
 
 
