@@ -89,6 +89,11 @@ metricas:
   - Epic
   meta_say_do: 0.8
   meta_ingenieria: 0.9
+  # 24 h rule, applied by the report (Settings -> Metrics & formulas). 0 = off.
+  # Added tickets that entered the sprint up to N hours after it started in Jira count as committed.
+  horas_added_committed: 0
+  # Close snapshots: tickets taken out of the sprint up to N hours before the close count as carry over.
+  horas_removed_carry_over: 0
 formulas:
 - clave: say_do_ratio
   nombre: Say/Do Ratio
@@ -126,7 +131,8 @@ reconstruccion:
   # fechas = also sprints of other boards whose start and end are within tolerancia_dias.
   agrupar_por: nombre
   tolerancia_dias: 2
-  # Tickets added up to N minutes after the sprint was started still count as committed.
+  # Advanced: shift the rebuilt start N minutes after the sprint start. Usually 0: use the 24 h rule
+  # (metricas.horas_added_committed) instead, which the report applies to every snapshot.
   margen_inicio_min: 0
   # Normal extraction: read each ticket's Sprint history so carry-in also counts sprints that Jira
   # removed from the field (ticket moved by hand). One extra Jira call per ticket. false = field only.

@@ -104,8 +104,20 @@ carry-in. It costs one extra Jira call per ticket; turn it off with `reconstrucc
 (then only the Sprint field is used). If the boards' sprints cannot be read, the extraction carries on with the field.
 The same history gives `entered_sprint` (when each ticket entered the current sprint). In the report's **Detail**
 tab, added tickets also show how many hours after the start they entered, with a summary (within 1 h / 24 h /
-later) to tell tickets loaded right after the start (raise `margen_inicio_min`) from real added scope; for rebuilt
-sprints, removed tickets show when they left and how many left in the last 24 h before closing.
+later) to tell tickets loaded right after the start from real added scope. **Close** snapshots also keep the tickets
+of the start snapshot that were taken out of the sprint, with the date they left (`left_sprint`), and the Detail tab
+shows how many left in the last 24 h before closing.
+
+**24 h rule** (Settings → Metrics & formulas; `metricas.horas_added_committed` / `horas_removed_carry_over`):
+- tickets that entered the sprint up to N hours after it **started in Jira** count as **committed**, not added
+  (end of the planning);
+- in a **close** snapshot, tickets taken out of the sprint up to N hours before the close count as **carry over**
+  with their current status, not removed (unfinished work moved by hand to the next sprint). Not applied to
+  mid-sprint snapshots: there the sprint is not closing.
+
+The report applies it when it is built, so changing the hours recalculates every sprint without extracting again;
+the Detail tab (column `rule_24h`) shows which tickets it moved. It needs the Jira history: snapshots taken from now
+on (with `carry_in_con_historial: true`) and rebuilt sprints; older snapshots are not affected.
 
 ### Rebuild a sprint from the Jira history
 
@@ -130,9 +142,10 @@ How it works:
    sprint before rebuilding.
 2. **Periods per ticket:** replays the changes of the Sprint field by sprint ID, so a ticket moved by hand
    from one sprint to another keeps the first one (Jira removes it from the field, not from the history).
-3. **Start / close:** a ticket enters the start if it was in the sprint when it was started
-   (+ `margen_inicio_min`) and the close if it was still in it when it was completed. Committed, added,
-   removed and carry over then come out as usual.
+3. **Start / close:** a ticket enters the start if it was in the sprint when it was started and the close if it
+   was still in it when it was completed. Tickets taken out of the sprint while it was active are also kept in the
+   close with the date they left (status at completion). Committed, added, removed and carry over then come out as
+   usual, and the **24 h rule** (see above) applies the same way as for normal snapshots.
 4. **State at each date:** status, assignee, Flagged and labels are the last change before that date.
    Blocked since and the last comment are also taken up to that date.
 5. **Entry / exit:** each ticket keeps when it entered the sprint and, if it was taken out before the sprint

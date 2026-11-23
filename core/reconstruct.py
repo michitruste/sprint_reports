@@ -338,7 +338,7 @@ def _sin_order(jql: str) -> str:
 
 # ----------------------------------------------------------- 3) + 4) rebuild
 def _fila_en(base: dict, hist: list[dict], periodos: list[dict], t: pd.Timestamp, sprint_actual: dict,
-             catalogo: dict, cfg: dict, estados: dict, lookup: dict) -> dict:
+             catalogo: dict, cfg: dict, estados: dict, lookup: dict, t_estancia: pd.Timestamp | None = None) -> dict:
     """Ticket row as it was at moment t (same columns as a real snapshot)."""
     f = cfg.get("campos", {})
     bloqueo = cfg.get("bloqueo", {})
@@ -371,7 +371,7 @@ def _fila_en(base: dict, hist: list[dict], periodos: list[dict], t: pd.Timestamp
     })
     # when it entered this sprint (the stay that includes t) and, if it was taken out before the
     # sprint was completed, when it left
-    p = periodo_en(periodos, {sprint_actual["id"]}, t)
+    p = periodo_en(periodos, {sprint_actual["id"]}, t) or periodo_en(periodos, {sprint_actual["id"]}, t_estancia or t)
     fin = sprint_actual.get("complete")
     fila["entro_sprint"] = _fecha_txt(p["desde"]) if p else ""
     fila["salio_sprint"] = _fecha_txt(p["hasta"]) if p and p["hasta"] is not None and (fin is None or p["hasta"] <= fin) \
@@ -387,24 +387,30 @@ def _fila_en(base: dict, hist: list[dict], periodos: list[dict], t: pd.Timestamp
 
 
 def sprints_desde_historial(cfg: dict, client: JiraClient, issues: list[dict], df: pd.DataFrame,
-                            sprint: str, momento: datetime, log=print) -> dict[str, list]:
+                            sprint: str, momento: datetime, log=print) -> tuple[dict[str, list], dict]:
     """Normal extraction: completes the "sprints" column of each ticket with the sprints it was in
     while they were active (from the changelog), so a ticket moved by hand from one sprint to
     another still counts as carry-in. The current sprint (all Jira sprints with the normalized
     name `sprint`) is not a previous one. Changes `df` in place.
 
-    Returns {key: changelog} to reuse it (blocked since). On error, the Sprint field is kept.
+    Also fills entro_sprint (when each ticket entered the current sprint) and sprint_inicio (when the
+    current sprint started in Jira).
+
+    Returns ({key: changelog} to reuse it, context {catalogo, actual, corte} for salidas_del_sprint).
+    On error, the Sprint field is kept and the context is empty.
     """
     campo = cfg.get("campos", {}).get("sprint")
     if not campo or df.empty:
-        return {}
+        return {}, {}
     try:
         catalogo = catalogo_sprints(cfg, client, log)
     except Exception as e:
         log(f"  warning: sprint history not used ({e}); carry-in uses the Sprint field only.")
-        return {}
+        return {}, {}
     corte = pd.Timestamp(momento.astimezone()).tz_convert("UTC")
     actual = {sid for sid, s in catalogo.items() if normaliza_sprint(s["name"], cfg) == sprint}
+    inicios = [catalogo[i]["start"] for i in actual if catalogo[i]["start"] is not None and catalogo[i]["start"] <= corte]
+    df["sprint_inicio"] = _fecha_txt(min(inicios)) if inicios else ""
     por_key = {it["key"]: it for it in issues}
     historiales, fallidos, agregados = {}, set(), 0
     log(f"Reading the sprint history of {len(df)} tickets (carry-in)...")
@@ -433,7 +439,56 @@ def sprints_desde_historial(cfg: dict, client: JiraClient, issues: list[dict], d
         df.at[idx, "entro_sprint"] = _fecha_txt(p["desde"]) if p else ""
     if agregados:
         log(f"  {agregados} ticket(s) had previous sprints that are no longer in their Sprint field.")
-    return historiales
+    return historiales, {"catalogo": catalogo, "actual": actual, "corte": corte}
+
+
+def salidas_del_sprint(cfg: dict, client: JiraClient, ctx: dict, claves: list[str], log=print) -> pd.DataFrame:
+    """Close snapshot: tickets of the start snapshot (`claves`) that the filter no longer returns.
+    Those that were taken out of the current sprint are returned as rows with their current status and
+    `salio_sprint` (when they left), so the report can apply the 24 h rule (left right before closing
+    -> carry over; earlier -> removed). Tickets that did not leave the sprint (e.g. no longer match the
+    filter) are not returned: they stay removed."""
+    campo = cfg.get("campos", {}).get("sprint")
+    if not claves or not ctx.get("catalogo") or not campo:
+        return pd.DataFrame()
+    actual, corte = ctx["actual"], ctx["corte"]
+    try:  # same team scope as the filter: its Sprint condition replaced by the keys
+        base, _ = jql_filtro(cfg, client)
+    except Exception:
+        base = None
+    page = int(cfg.get("jira", {}).get("page_size", 100))
+    issues = []
+    for i in range(0, len(claves), 100):
+        por_key = f"key in ({', '.join(claves[i:i + 100])})"
+        jql = jql_reemplaza_sprint(base, por_key, campo) if base else por_key
+        issues += client.search(jql, requested_fields(cfg), page)
+    if not issues:
+        return pd.DataFrame()
+    filas = normalize(issues, cfg, datetime.now())
+    por_key = {it["key"]: it for it in issues}
+    fuera = []
+    for idx in filas.index:
+        key = filas.at[idx, "key"]
+        try:
+            hist = client.changelog(key)
+        except Exception as e:
+            log(f"  warning: could not read the changelog of {key}: {e}")
+            continue
+        fl = por_key[key].get("fields", {})
+        actuales = {str(s["id"]) for s in parse_sprints(fl.get(campo)) if s["id"]}
+        periodos = periodos_sprint(hist, campo, actuales, ts(fl.get("created")), ts(fl.get("updated")))
+        if periodo_en(periodos, actual, corte):  # still in the sprint: it only left the filter
+            continue
+        p = max((p for p in periodos if p["id"] in actual and p["hasta"] is not None and p["hasta"] <= corte),
+                key=lambda p: p["hasta"], default=None)
+        if p is None:
+            continue
+        filas.at[idx, "entro_sprint"] = _fecha_txt(p["desde"])
+        filas.at[idx, "salio_sprint"] = _fecha_txt(p["hasta"])
+        fuera.append(idx)
+    if fuera:
+        log(f"  {len(fuera)} ticket(s) of the start were taken out of the sprint (kept with the date they left).")
+    return filas.loc[fuera]
 
 
 def _ultimo_comentario_antes(client: JiraClient, key: str, t: pd.Timestamp) -> tuple[str, str]:
@@ -460,6 +515,7 @@ def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=pr
     if not campo:
         raise ValueError("Set the Sprint field ID in Settings → Fields.")
     sprint = normaliza_sprint(sprint, cfg)
+    # legacy: the 24 h rule is now applied by the report (Settings → Metrics & formulas)
     margen = pd.Timedelta(minutes=int(rc.get("margen_inicio_min", 0) or 0))
 
     # 2) sprint dates
@@ -530,8 +586,19 @@ def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=pr
                                       catalogo, cfg, estados, lookup))
         en_fin = next((s for s in grupo if s["complete"] is not None
                        and en_sprint(periodos, s["id"], s["complete"])), None) if completo else None
+        salida = None
+        if completo and not en_fin:
+            # taken out of the sprint while it was active: kept in the close with `salio_sprint` (when it
+            # left) and its status at completion; the report decides with the 24 h rule whether it is
+            # removed or carry over
+            salida = max(((p, s) for s in grupo for p in periodos
+                          if p["id"] == s["id"] and p["hasta"] is not None and s["complete"] is not None
+                          and s["start"] < p["hasta"] <= s["complete"]),
+                         key=lambda x: x[0]["hasta"], default=None)
+            en_fin = salida[1] if salida else None
         if en_fin:
-            fila = _fila_en(base, hist, periodos, en_fin["complete"], en_fin, catalogo, cfg, estados, lookup)
+            fila = _fila_en(base, hist, periodos, en_fin["complete"], en_fin, catalogo, cfg, estados, lookup,
+                            t_estancia=salida[0]["hasta"] - pd.Timedelta(seconds=1) if salida else None)
             if fila["bloqueado"] or fila["categoria"] == CAT_VERIFYING:
                 try:
                     fila["ultimo_comentario"], fila["fecha_ultimo_comentario"] = \
@@ -544,6 +611,9 @@ def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=pr
     out = {"sprint": sprint, "inicio": None, "cierre": None,
            "tickets_inicio": len(filas_ini), "tickets_cierre": len(filas_fin) if completo else None}
     t_ini = _local(min(s["start"] for s in grupo) + margen)
+    inicio_txt = _fecha_txt(min(s["start"] for s in grupo))  # when the sprint started in Jira
+    filas_ini = [dict(f, sprint_inicio=inicio_txt) for f in filas_ini]
+    filas_fin = [dict(f, sprint_inicio=inicio_txt) for f in filas_fin]
     df_ini = add_days(pd.DataFrame(filas_ini, columns=cols), t_ini)
     out["inicio"] = save_snapshot(df_ini, cfg, sprint, "inicio", t_ini, fuente=FUENTE_CHANGELOG)
     log(f"Start rebuilt: {len(df_ini)} tickets → {out['inicio']}")

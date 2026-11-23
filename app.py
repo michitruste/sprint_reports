@@ -19,7 +19,7 @@ from core.config import (build_jql, create_team, data_root, default_team, delete
                          save_env, save_raw_config, set_default_team, uses_components, data_dir, BASE_DIR,
                          PATRON_SPRINT_DEFAULT)
 from core.export import export_powerbi, to_excel, to_html
-from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, SEG_COLORES, SEG_REMOVIDO,
+from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
 from core.reconstruct import (MODOS_GRUPO, armar_jql_reconstruccion, catalogo_sprints, jql_filtro, reconstruir,
                               sprints_del_grupo, sprints_reconstruibles)
@@ -317,13 +317,17 @@ def pagina_reporte():
         resultado(k[0], "Carry over", f"{s['carry_over']} tickets",
                   help=f"Everything in the sprint at **close** that is not in {ent} (committed and added): "
                        f"it moves to the next sprint. From the commitment: {s['carry_over_committed']}.")
+        regla_a = (f" **24 h rule:** tickets that entered within {s['horas_added']:g} h of the sprint start count "
+                   f"as committed ({s['regla_added']} this sprint)." if s["horas_added"] else "")
+        regla_r = (f" **24 h rule:** tickets taken out within {s['horas_removed']:g} h before the close count as "
+                   f"carry over ({s['regla_removed']} this sprint)." if s["horas_removed"] else "")
         resultado(k[1], "Added scope", f"{s['added']} tickets",
                   help="Tickets in the sprint at **close** that were not in it at **start**: added during the "
-                       "sprint (or after the start snapshot / sprint start).")
+                       "sprint (or after the start snapshot / sprint start)." + regla_a)
         resultado(k[2], "Removed from sprint", f"{s['removed']} tickets",
                   help="Committed at **start** but no longer in the sprint at **close**: taken out of the sprint "
                        "(e.g. moved by hand to the next sprint before closing) or no longer matching the filter. "
-                       "They do not count as carry over, but they show as carried-in in the next sprint.")
+                       "They do not count as carry over, but they show as carried-in in the next sprint." + regla_r)
         if sin_cierre:
             k[3].metric("Blocked at start", f"{s['blocked_start']} tickets",
                         help="Blocked status category, Flagged, or a blocking label.")
@@ -456,20 +460,22 @@ def pagina_reporte():
         # start, and removed tickets from unfinished work moved by hand right before closing
         horas = pd.to_numeric(d["entered_hours_after_start"], errors="coerce")
         if horas.notna().any():
-            st.caption(f"**Added** tickets that entered the sprint within 1 h of the start: **{int((horas <= 1).sum())}** · "
+            st.caption(f"Tickets added after the start that entered the sprint within 1 h of the sprint start: "
+                       f"**{int((horas <= 1).sum())}** · "
                        f"within 24 h: **{int((horas <= 24).sum())}** · later: **{int((horas > 24).sum())}** "
                        f"(of {int(horas.notna().sum())} with a known date).",
-                       help="If many added tickets entered right after the start, they were probably part of the "
-                            "planning: raise `margen_inicio_min` (Settings → Advanced YAML, section reconstruccion) "
-                            "and rebuild the sprint so they count as committed.")
+                       help="If many entered right after the start, they were probably part of the planning: set "
+                            "the 24 h rule in Settings → Metrics & formulas so they count as committed (column "
+                            "rule_24h shows which ones it moved).")
         salida = pd.to_datetime(d["left_sprint"].replace("", None), errors="coerce")
         t_fin = pd.to_datetime(s["cierre_ts"], errors="coerce")
         if salida.notna().any() and pd.notna(t_fin):
             antes = (t_fin - salida).dt.total_seconds() / 3600
-            st.caption(f"**Removed** tickets that left the sprint in the last 24 h before closing: "
+            st.caption(f"Tickets taken out of the sprint in the last 24 h before closing: "
                        f"**{int((antes <= 24).sum())}** (of {int(salida.notna().sum())} with a known date).",
-                       help="Unfinished tickets moved by hand to the next sprint just before closing count as "
-                            "Removed here (not carry over) and as carried-in in the next sprint.")
+                       help="Unfinished tickets moved by hand to the next sprint just before closing. Without the "
+                            "24 h rule they count as Removed (not carry over) and as carried-in in the next sprint; "
+                            "set it in Settings → Metrics & formulas to count them as carry over.")
         filtro = st.multiselect("Outcome", sorted(d["outcome"].unique()), default=sorted(d["outcome"].unique()))
         st.dataframe(d[d["outcome"].isin(filtro)], hide_index=True, use_container_width=True,
                      column_config={
@@ -478,7 +484,10 @@ def pagina_reporte():
                                                     "snapshots taken without the history."),
                          "entered_hours_after_start": st.column_config.NumberColumn(
                              "entered_hours_after_start", format="%.1f h",
-                             help="Added tickets: hours between the start snapshot and their entry into the sprint."),
+                             help="Added tickets: hours between the sprint start in Jira (or the start snapshot) "
+                                  "and their entry into the sprint."),
+                         "rule_24h": st.column_config.TextColumn(
+                             "rule_24h", help="Tickets the 24 h rule moved (Settings → Metrics & formulas)."),
                          "left_sprint": st.column_config.TextColumn(
                              "left_sprint", help="When the ticket was taken out of the sprint before it was "
                                                  "completed (rebuilt sprints only)."),
@@ -814,6 +823,8 @@ def pagina_extraccion():
                                  "are within the tolerance.")
             tol = c2.number_input("Tolerance (days)", 0, 14, int(rc.get("tolerancia_dias", 2)),
                                   key="rebuild_tol", disabled=modo != "fechas")
+            st.caption("The 24 h rule (added right after the start → committed, removed right before closing → "
+                       "carry over) is set in Settings → Metrics & formulas and applies to rebuilt sprints too.")
             elegidos = st.multiselect("Sprints to rebuild", list(opts_r), key="rebuild_sel")
             if jql_base is None:
                 st.warning("The filter's JQL is not available: the rebuild would use only `sprint in (<IDs>)`, "
@@ -1040,6 +1051,23 @@ def pagina_config():
         meta_sd = a.slider("Say/Do target", 0.0, 1.0, float(mt.get("meta_say_do", .8)), .05)
         meta_en = b.slider("Engineering target", 0.0, 1.0, float(mt.get("meta_ingenieria", .9)), .05)
 
+        st.markdown("#### 24 h rule")
+        h_add0, h_rem0 = margenes_24h(c)
+        a2, b2 = st.columns(2)
+        h_add = a2.number_input("Added up to … hours after the sprint start count as **committed**", 0, 168,
+                               int(h_add0), key="h_added",
+                               help="Tickets loaded right after the sprint was started in Jira (end of the planning) "
+                                    "count as committed, not added. 0 = off. Needs the Jira history: snapshots taken "
+                                    "from now on, or rebuilt sprints.")
+        h_rem = b2.number_input("Removed up to … hours before closing count as **carry over**", 0, 168,
+                               int(h_rem0), key="h_removed",
+                               help="Tickets taken out of the sprint shortly before the close snapshot (usually "
+                                    "unfinished work moved by hand to the next sprint) count as carry over, not "
+                                    "removed. 0 = off. Applies to close snapshots taken from now on and to rebuilt "
+                                    "sprints; not to mid-sprint snapshots.")
+        st.caption("Applied when the report is built: change it and every sprint is recalculated, without "
+                   "extracting again. The **Detail** tab shows which tickets it moved (column rule_24h).")
+
         st.markdown("#### Formulas")
         with st.expander("Available variables"):
             st.markdown("\n".join(f"- `{v}`" for v in VARIABLES))
@@ -1058,7 +1086,8 @@ def pagina_config():
         nuevo["formulas"] = [r for r in fed.fillna("").to_dict("records") if r["clave"] and r["expresion"]]
         nuevo["metricas"] = dict(mt, categorias_entregado=ent, categorias_ingenieria=ing,
                                  tipos_excluidos=[t_.strip() for t_ in excl.split(",") if t_.strip()],
-                                 meta_say_do=meta_sd, meta_ingenieria=meta_en)
+                                 meta_say_do=meta_sd, meta_ingenieria=meta_en,
+                                 horas_added_committed=int(h_add), horas_removed_carry_over=int(h_rem))
         if x.button("Test with the latest sprint", icon=":material/science:"):
             lst = list_snapshots(c)
             if lst.empty:

@@ -76,7 +76,7 @@ DETAIL_COLUMNS = {
     "resultado": "outcome", "en_inicio": "in_start", "en_cierre": "in_end",
     "bloqueado_fin": "blocked_end", "num_sprints": "num_sprints", "sprints_carried": "sprints_carried",
     "entro_sprint": "entered_sprint", "horas_tras_inicio": "entered_hours_after_start",
-    "salio_sprint": "left_sprint",
+    "salio_sprint": "left_sprint", "regla_24h": "rule_24h",
 }
 
 
@@ -169,6 +169,20 @@ def _num_previos(d: pd.DataFrame, sufijo: str, actual: str, cfg: dict) -> pd.Ser
     return (num.fillna(1) - 1).clip(lower=0).astype(int)
 
 
+def margenes_24h(cfg: dict) -> tuple[float, float]:
+    """(hours after the sprint start in which an added ticket still counts as committed,
+        hours before closing in which a ticket taken out of the sprint still counts as carry over).
+    Settings → Metrics & formulas; older settings had them in minutes under `reconstruccion`."""
+    m, rc = cfg.get("metricas", {}) or {}, cfg.get("reconstruccion", {}) or {}
+    h_add = m.get("horas_added_committed")
+    h_rem = m.get("horas_removed_carry_over")
+    if h_add is None:
+        h_add = (rc.get("margen_inicio_min") or 0) / 60
+    if h_rem is None:
+        h_rem = (rc.get("margen_cierre_min") or 0) / 60
+    return float(h_add or 0), float(h_rem or 0)
+
+
 def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     """Joins start and close per ticket and sets every flag."""
     m = cfg.get("metricas", {})
@@ -180,7 +194,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     cols = ["key", "summary", "issue_type", "status", "categoria", "assignee", "reporter", "sprints",
             "componente", "num_sprints", "bloqueado", "bloqueado_desde", "dias_bloqueado",
             "verificando_desde", "dias_verificando", "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority",
-            "entro_sprint", "salio_sprint"]
+            "entro_sprint", "salio_sprint", "sprint_inicio"]
     s = s[[c for c in cols if c in s.columns]].add_suffix("_ini").rename(columns={"key_ini": "key"})
     e = e[[c for c in cols if c in e.columns]].add_suffix("_fin").rename(columns={"key_fin": "key"})
     d = s.merge(e, on="key", how="outer", indicator=True)
@@ -188,6 +202,34 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     d["en_inicio"] = d["_merge"].isin(["both", "left_only"])
     d["en_cierre"] = d["_merge"].isin(["both", "right_only"])
     d = d.drop(columns="_merge")
+    texto = lambda c: d[c].fillna("").astype(str) if c in d else pd.Series("", index=d.index)
+    fecha = lambda serie: pd.to_datetime(serie.replace("", None), errors="coerce")
+    primero = lambda df, c: next((v for v in df[c].astype(str) if v and v != "nan"), "") if c in df else ""
+
+    # ---- 24 h rule (Settings → Metrics & formulas)
+    h_add, h_rem = margenes_24h(cfg)
+    tipo_fin = str(end["snapshot_tipo"].iloc[0]) if "snapshot_tipo" in end and len(end) else ""
+    # removed: a close snapshot keeps the tickets taken out of the sprint, with the date they left
+    # (salio_sprint). Left within the last h_rem hours -> still in the close (carry over); else removed.
+    salio_fin = texto("salio_sprint_fin")
+    fuera = d["en_cierre"] & (salio_fin != "") & (tipo_fin != "inicio")
+    t_fin = fecha(pd.Series([primero(end, "snapshot_ts")])).iloc[0]
+    antes = (t_fin - fecha(salio_fin)).dt.total_seconds() / 3600
+    dentro = fuera & (tipo_fin == "cierre") & (h_rem > 0) & (antes <= h_rem)
+    d["en_cierre"] = d["en_cierre"] & ~(fuera & ~dentro)
+    # added: entered within the first h_add hours after the sprint started in Jira -> committed
+    t0 = fecha(pd.Series([primero(end, "sprint_inicio") or primero(start, "sprint_inicio")
+                          or primero(start, "snapshot_ts")])).iloc[0]
+    horas = (fecha(texto("entro_sprint_fin")) - t0).dt.total_seconds() / 3600
+    d["horas_tras_inicio"] = horas.round(1).where(d["en_cierre"] & ~d["en_inicio"])  # added tickets only
+    temprano = d["en_cierre"] & ~d["en_inicio"] & (h_add > 0) & (d["horas_tras_inicio"] <= h_add)
+    d["en_inicio"] = d["en_inicio"] | temprano
+    for c, v in (("categoria_ini", "To Do"), ("status_ini", "")):  # not in the start snapshot: assume not started
+        if c in d:
+            d[c] = d[c].where(~temprano, v)
+    d["regla_24h"] = ""
+    d.loc[temprano, "regla_24h"] = "added → committed (entered " + d["horas_tras_inicio"].astype(str) + " h after start)"
+    d.loc[dentro, "regla_24h"] = "removed → carry over (left " + antes.round(1).astype(str) + " h before close)"
     # "current" fields: from close if present, otherwise from start
     for c in ["summary", "issue_type", "status", "categoria", "assignee", "reporter", "componente",
               "num_sprints", "priority", "labels"]:
@@ -200,14 +242,11 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
 
     # when the ticket entered / left the sprint (Jira history; empty in snapshots without it).
     # Entered: from the close snapshot if it is there (added tickets), else from the start one.
-    # Left: from the start snapshot (only rebuilt snapshots know it: tickets taken out of the sprint).
-    texto = lambda c: d[c].fillna("").astype(str) if c in d else pd.Series("", index=d.index)
-    d["entro_sprint"] = texto("entro_sprint_fin").where(d["en_cierre"], texto("entro_sprint_ini"))
-    d["salio_sprint"] = texto("salio_sprint_ini").where(~d["en_cierre"], "")
-    t0 = pd.to_datetime(start["snapshot_ts"].iloc[0], errors="coerce") if "snapshot_ts" in start and len(start) \
-        else pd.NaT
-    horas = (pd.to_datetime(d["entro_sprint"].replace("", None), errors="coerce") - t0).dt.total_seconds() / 3600
-    d["horas_tras_inicio"] = horas.round(1).where(d["en_cierre"] & ~d["en_inicio"])  # added tickets only
+    # Left: from the close snapshot (tickets taken out of the sprint), else from the start one (rebuilt).
+    entro_fin = texto("entro_sprint_fin")
+    d["entro_sprint"] = entro_fin.where(entro_fin != "", texto("entro_sprint_ini"))
+    salio = salio_fin.where(salio_fin != "", texto("salio_sprint_ini"))
+    d["salio_sprint"] = salio.where(~d["en_cierre"] | dentro, "")
 
     cat_fin = d["categoria_fin"].fillna("")
     d["f_committed"] = d["en_inicio"]
@@ -413,6 +452,10 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
     summary = {
         "sin_cierre": sin_cierre,
         "sprint": sprint_actual,
+        # 24 h rule: hours used and how many tickets it moved
+        "horas_added": margenes_24h(cfg)[0], "horas_removed": margenes_24h(cfg)[1],
+        "regla_added": int(d["regla_24h"].str.startswith("added").sum()) if not sin_cierre else 0,
+        "regla_removed": int(d["regla_24h"].str.startswith("removed").sum()) if not sin_cierre else 0,
         "inicio_ts": str(start["snapshot_ts"].iloc[0]) if "snapshot_ts" in start and len(start) else "",
         "cierre_ts": str(end["snapshot_ts"].iloc[0]) if "snapshot_ts" in end and len(end) else "",
         "cierre_tipo": str(end["snapshot_tipo"].iloc[0]) if "snapshot_tipo" in end and len(end) else "",

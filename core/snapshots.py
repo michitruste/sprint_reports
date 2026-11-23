@@ -30,6 +30,8 @@ COLUMNAS = [
     # when the ticket entered / left the sprint (Jira history): entro_sprint in every snapshot read
     # with the history; salio_sprint only in rebuilt start snapshots (tickets taken out of the sprint)
     "entro_sprint", "salio_sprint",
+    # when the current sprint started in Jira (for the 24 h rule of the report)
+    "sprint_inicio",
 ]
 
 
@@ -177,7 +179,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
             "updated": (fl.get("updated") or "")[:19],
             "resolutiondate": (fl.get("resolutiondate") or "")[:19],
             "parent": (fl.get("parent") or {}).get("key", ""),
-            "entro_sprint": "", "salio_sprint": "",
+            "entro_sprint": "", "salio_sprint": "", "sprint_inicio": "",
         })
     df = pd.DataFrame(rows, columns=[c for c in COLUMNAS if c not in ("sprint", "snapshot_tipo", "snapshot_ts")])
     return df
@@ -299,10 +301,15 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
 
     # previous sprints from the changelog: a ticket moved by hand keeps the sprint Jira removed
     # from its field (carry-in). Optional because it costs one Jira call per ticket.
-    historiales = {}
+    historiales, ctx = {}, {}
     if (cfg.get("reconstruccion", {}) or {}).get("carry_in_con_historial", True):
         from .reconstruct import sprints_desde_historial  # here: reconstruct imports this module
-        historiales = sprints_desde_historial(cfg, client, issues, df, sprint, ts, log)
+        historiales, ctx = sprints_desde_historial(cfg, client, issues, df, sprint, ts, log)
+
+    # close: tickets of the start snapshot taken out of the sprint are kept with the date they left,
+    # so the report can count the ones moved right before closing as carry over (24 h rule)
+    if tipo == "cierre" and ctx:
+        df = pd.concat([df, _salidas(cfg, client, ctx, df, sprint, log)], ignore_index=True)
 
     # blocked-since / verifying-since dates from the changelog + last comment (those tickets only)
     verificando = df["categoria"] == CAT_VERIFYING
@@ -334,6 +341,27 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
     path = save_snapshot(df, cfg, sprint, tipo, ts)
     log(f"Snapshot saved to {path}")
     return df, path
+
+
+def _salidas(cfg: dict, client, ctx: dict, df: pd.DataFrame, sprint: str, log) -> pd.DataFrame:
+    """Rows of the start-snapshot tickets that left the sprint (see reconstruct.salidas_del_sprint)."""
+    from .reconstruct import salidas_del_sprint
+    lst = list_snapshots(cfg)
+    ini, _ = opciones_sprint(lst[lst["sprint"] == sprint]) if len(lst) else (lst, lst)
+    if ini.empty:
+        return pd.DataFrame(columns=df.columns)
+    claves = sorted(set(load_snapshot(ini["archivo"].iloc[0])["key"]) - set(df["key"]))
+    if not claves:
+        return pd.DataFrame(columns=df.columns)
+    log(f"Checking {len(claves)} ticket(s) of the start snapshot that are no longer in the filter...")
+    try:
+        filas = salidas_del_sprint(cfg, client, ctx, claves, log)
+    except Exception as e:  # never stop the close for this
+        log(f"  warning: could not check them ({e}); they count as removed.")
+        return pd.DataFrame(columns=df.columns)
+    if filas.empty:
+        return pd.DataFrame(columns=df.columns)
+    return filas.assign(sprint_inicio=df["sprint_inicio"].iloc[0] if len(df) else "")[df.columns]
 
 
 def add_days(df: pd.DataFrame, ts: datetime) -> pd.DataFrame:
@@ -419,7 +447,7 @@ def load_snapshot(path: str | Path) -> pd.DataFrame:
     # old snapshots have story_points: no longer used
     df = df.drop(columns=["story_points"], errors="ignore")
     df["num_sprints"] = pd.to_numeric(df["num_sprints"], errors="coerce").fillna(0).astype(int)
-    for c in ("verificando_desde", "dias_verificando", "entro_sprint", "salio_sprint"):  # older snapshots
+    for c in ("verificando_desde", "dias_verificando", "entro_sprint", "salio_sprint", "sprint_inicio"):  # older
         if c not in df:
             df[c] = ""
     for c in ("dias_bloqueado", "dias_verificando"):
