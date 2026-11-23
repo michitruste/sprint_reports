@@ -19,7 +19,7 @@ from core.config import (build_jql, create_team, data_root, default_team, delete
                          save_env, save_raw_config, set_default_team, uses_components, data_dir, BASE_DIR,
                          PATRON_SPRINT_DEFAULT)
 from core.export import export_powerbi, to_excel, to_html
-from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, TRANS_DONE, TRANS_RFA, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
+from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, EN_DONE, EN_RFA, TRANS_DONE, TRANS_RFA, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
 from core.reconstruct import (MODOS_GRUPO, armar_jql_reconstruccion, catalogo_sprints, jql_filtro, reconstruir,
                               sprints_del_grupo, sprints_reconstruibles)
@@ -529,13 +529,36 @@ def transiciones_tab(rep: dict):
     for i, serie in enumerate((TRANS_RFA, TRANS_DONE)):
         y = tr[serie].cumsum()  # cumulative: tickets that had got there by each sprint day
         fig.add_scatter(x=tr["label"], y=y, name=serie, mode="lines+markers+text", text=[f"{v:g}" for v in y],
-                        textposition="top center", line=dict(color=SERIES[i], width=3), marker=dict(size=7),
+                        textposition="top center", line=dict(color=SERIES[i], width=3), marker=dict(size=7), cliponaxis=False,
                         hovertemplate=f"%{{x}}<br>{serie}: %{{y}} tickets<extra></extra>")
-    fig.update_layout(height=380, margin=dict(l=10, r=20, t=40, b=10), legend=dict(orientation="h", y=1.12, x=0),
+    fig.update_layout(height=380, margin=dict(l=10, r=30, t=50, b=10), legend=dict(orientation="h", y=1.15, x=0),
                       plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)", hovermode="x unified")
     fig.update_xaxes(type="category", showgrid=False)
     fig.update_yaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, rangemode="tozero",
                      title_text="tickets (cumulative)")
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+
+    # stock: tickets that WERE in Ready for Acceptance / Done each day
+    st.subheader("Tickets in Ready for Acceptance and Done each day",
+                 help="How many tickets were in Ready for Acceptance and in Done at the end of each sprint day (the "
+                      "last day: at the moment of the snapshot). Unlike the chart above, a ticket counts every day it "
+                      "stays there. Ready for Acceptance growing while Done stays flat means acceptance is not "
+                      "keeping up; Done includes tickets that got there without going through Ready for Acceptance.")
+    if not res.get("con_historial"):
+        st.info("No status history in these snapshots: it comes from snapshots taken from now on or sprints "
+                "rebuilt again.", icon=":material/info:")
+        return
+    fig = go.Figure()
+    for i, serie in enumerate((EN_RFA, EN_DONE)):  # same colors as the chart above (Ready for Acc. / Done)
+        y = tr[serie]
+        fig.add_scatter(x=tr["label"], y=y, name=serie, mode="lines+markers+text", text=[f"{v:g}" for v in y],
+                        textposition="top center", line=dict(color=SERIES[i], width=3), marker=dict(size=7),
+                        cliponaxis=False, hovertemplate=f"%{{x}}<br>{serie}: %{{y}} tickets<extra></extra>")
+    fig.update_layout(height=360, margin=dict(l=10, r=30, t=50, b=10), legend=dict(orientation="h", y=1.15, x=0),
+                      plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)", hovermode="x unified")
+    fig.update_xaxes(type="category", showgrid=False)
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, rangemode="tozero",
+                     title_text="tickets")
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
 

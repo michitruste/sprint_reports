@@ -30,7 +30,7 @@ from .jira_client import JiraClient
 from .snapshots import (CAT_VERIFYING, FUENTE_CHANGELOG, _adf_text, _blocked_since, _category_since, add_days,
                         categoria_de,
                         client_from_env, es_bloqueado, normalize, parse_sprints, requested_fields,
-                        save_snapshot, transiciones)
+                        linea_estados, save_snapshot, transiciones)
 
 
 # ------------------------------------------------------------------ helpers
@@ -384,6 +384,7 @@ def _fila_en(base: dict, hist: list[dict], periodos: list[dict], t: pd.Timestamp
         antes = [h for h in hist if (ts(h.get("created")) or t) <= t]
         fila["verificando_desde"] = _category_since(antes, cfg, CAT_VERIFYING) or _texto_local(t)
     fila["entro_rfa"], fila["rfa_a_done"] = transiciones(hist, cfg, estados, hasta=t)
+    fila["historial_estados"] = linea_estados(hist, cfg, base["status"], estados, hasta=t)
     return fila
 
 
@@ -431,6 +432,7 @@ def sprints_desde_historial(cfg: dict, client: JiraClient, issues: list[dict], d
             continue
         historiales[key] = hist
         df.at[idx, "entro_rfa"], df.at[idx, "rfa_a_done"] = transiciones(hist, cfg, estados)
+        df.at[idx, "historial_estados"] = linea_estados(hist, cfg, df.at[idx, "status"], estados)
         fl = (por_key.get(key) or {}).get("fields", {})
         actuales = {str(s["id"]) for s in parse_sprints(fl.get(campo)) if s["id"]}
         periodos = periodos_sprint(hist, campo, actuales, ts(fl.get("created")), ts(fl.get("updated")))

@@ -27,7 +27,7 @@ import re
 import pandas as pd
 
 from .config import normaliza_sprint, uses_components
-from .snapshots import CAT_VERIFYING, opciones_sprint
+from .snapshots import CAT_DONE, CAT_RFA, CAT_VERIFYING, categoria_en, opciones_sprint
 
 VARIABLES = ["committed", "delivered", "engineering_done", "carry_over", "carry_over_committed",
              "added", "added_delivered", "removed", "blocked", "blocked_start", "verifying", "verifying_start", "total_end", "carry_in"]
@@ -172,6 +172,8 @@ def _num_previos(d: pd.DataFrame, sufijo: str, actual: str, cfg: dict) -> pd.Ser
 
 TRANS_RFA = "→ Ready for Acceptance"
 TRANS_DONE = "Ready for Acceptance → Done"
+EN_RFA = "In Ready for Acceptance"  # tickets that were in it at the end of each day (not moves)
+EN_DONE = "In Done"
 
 
 def transiciones_por_dia(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
@@ -179,18 +181,23 @@ def transiciones_por_dia(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     Ready for Acceptance and from Ready for Acceptance to Done. Day 1 = the day the sprint started
     in Jira (or the start snapshot); calendar days up to the close snapshot.
 
-    Returns (one row per day: day, date, label, TRANS_RFA, TRANS_DONE) and a summary dict:
+    Also EN_RFA / EN_DONE: tickets that WERE in Ready for Acceptance / Done at the end of each day (the
+    last day: at the close / mid-sprint snapshot), from each ticket's status timeline.
+
+    Returns (one row per day: day, date, label, TRANS_RFA, TRANS_DONE, EN_RFA, EN_DONE) and a summary dict:
     {TRANS_x: {"total", "antes" (before day 1), "ultimos2" (in the last 2 days), "mitad" (day by which
     half of them happened)}, "dias_rfa_done": average days from Ready for Acceptance to Done, "con_datos"}.
     """
     t0, t_fin = d.attrs.get("t0"), d.attrs.get("t_fin")
-    vacio = (pd.DataFrame(columns=["day", "date", "label", TRANS_RFA, TRANS_DONE]), {"con_datos": False})
+    vacio = (pd.DataFrame(columns=["day", "date", "label", TRANS_RFA, TRANS_DONE, EN_RFA, EN_DONE]),
+             {"con_datos": False})
     if t0 is None or t_fin is None or pd.isna(t0) or pd.isna(t_fin):
         return vacio
     dentro = d[d["en_cierre"]]
     fechas = {TRANS_RFA: pd.to_datetime(dentro["entro_rfa"].replace("", None), errors="coerce"),
               TRANS_DONE: pd.to_datetime(dentro["rfa_a_done"].replace("", None), errors="coerce")}
-    if not any(f.notna().any() for f in fechas.values()):
+    lineas = dentro["historial_estados"] if "historial_estados" in dentro else pd.Series("", index=dentro.index)
+    if not any(f.notna().any() for f in fechas.values()) and not (lineas != "").any():
         return vacio
     dia0, n_dias = t0.normalize(), max((t_fin.normalize() - t0.normalize()).days + 1, 1)
     dias = pd.DataFrame({"day": range(1, n_dias + 1)})
@@ -205,6 +212,13 @@ def transiciones_por_dia(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         res[nombre] = {"total": int(len(en_sprint)), "antes": int((dia < 1).sum()),
                        "ultimos2": int((en_sprint > n_dias - 2).sum()),
                        "mitad": int(acum.iloc[(len(acum) - 1) // 2]) if len(acum) else None}
+    # stock: in Ready for Acceptance at the end of each day (capped at the snapshot moment)
+    lineas = [l for l in lineas if l]
+    fin_dia = lambda dia: min(pd.Timestamp(dia) + pd.Timedelta(hours=23, minutes=59, seconds=59), t_fin)
+    estado_dia = [[categoria_en(l, fin_dia(f)) for l in lineas] for f in dias["date"]]
+    dias[EN_RFA] = [cats.count(CAT_RFA) for cats in estado_dia]
+    dias[EN_DONE] = [cats.count(CAT_DONE) for cats in estado_dia]
+    res["con_historial"] = bool(lineas)
     ambos = fechas[TRANS_RFA].notna() & fechas[TRANS_DONE].notna() & (fechas[TRANS_DONE] >= fechas[TRANS_RFA])
     espera = (fechas[TRANS_DONE] - fechas[TRANS_RFA])[ambos].dt.total_seconds() / 86400
     res["dias_rfa_done"] = round(float(espera.mean()), 1) if len(espera) else None
@@ -237,7 +251,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     cols = ["key", "summary", "issue_type", "status", "categoria", "assignee", "reporter", "sprints",
             "componente", "num_sprints", "bloqueado", "bloqueado_desde", "dias_bloqueado",
             "verificando_desde", "dias_verificando", "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority",
-            "entro_sprint", "salio_sprint", "sprint_inicio", "entro_rfa", "rfa_a_done"]
+            "entro_sprint", "salio_sprint", "sprint_inicio", "entro_rfa", "rfa_a_done", "historial_estados"]
     s = s[[c for c in cols if c in s.columns]].add_suffix("_ini").rename(columns={"key_ini": "key"})
     e = e[[c for c in cols if c in e.columns]].add_suffix("_fin").rename(columns={"key_fin": "key"})
     d = s.merge(e, on="key", how="outer", indicator=True)
@@ -291,7 +305,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     salio = salio_fin.where(salio_fin != "", texto("salio_sprint_ini"))
     d["salio_sprint"] = salio.where(~d["en_cierre"] | dentro, "")
     # transitions (Jira history): from the close snapshot if the ticket is there, else from the start one
-    for c in ("entro_rfa", "rfa_a_done"):
+    for c in ("entro_rfa", "rfa_a_done", "historial_estados"):
         d[c] = texto(f"{c}_fin").where(d["en_cierre"], texto(f"{c}_ini"))
     d.attrs["t0"], d.attrs["t_fin"] = t0, t_fin  # sprint start / close moment, for the transitions chart
 

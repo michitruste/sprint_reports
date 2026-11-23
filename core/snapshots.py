@@ -36,6 +36,8 @@ COLUMNAS = [
     "sprint_inicio",
     # last move into Ready for Acceptance (from another category) and last move Ready for Acceptance -> Done
     "entro_rfa", "rfa_a_done",
+    # status category over time: "YYYY-MM-DD HH:MM:SS|Category; ..." (first one without date = since always)
+    "historial_estados",
 ]
 
 
@@ -183,7 +185,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
             "updated": (fl.get("updated") or "")[:19],
             "resolutiondate": (fl.get("resolutiondate") or "")[:19],
             "parent": (fl.get("parent") or {}).get("key", ""),
-            "entro_sprint": "", "salio_sprint": "", "sprint_inicio": "", "entro_rfa": "", "rfa_a_done": "",
+            "entro_sprint": "", "salio_sprint": "", "sprint_inicio": "", "entro_rfa": "", "rfa_a_done": "", "historial_estados": "",
         })
     df = pd.DataFrame(rows, columns=[c for c in COLUMNAS if c not in ("sprint", "snapshot_tipo", "snapshot_ts")])
     return df
@@ -232,6 +234,44 @@ def transiciones(histories: list[dict], cfg: dict, estados: dict | None = None, 
                 done = t
     txt = lambda t: t.to_pydatetime().astimezone().strftime("%Y-%m-%d %H:%M:%S") if t is not None else ""
     return txt(rfa), txt(done)
+
+
+def linea_estados(histories: list[dict], cfg: dict, actual: str = "", estados: dict | None = None,
+                  hasta=None) -> str:
+    """Status category of the ticket over time, from the changelog: "|To Do; 2026-11-02 10:00:00|In Progress; ..."
+    (local time; the first entry has no date: the category before the first change, or the current one).
+    `hasta` = UTC Timestamp: changes after it are ignored (rebuilt snapshots)."""
+    lookup, estados = status_lookup(cfg), estados or {}
+    cat = lambda n: categoria_de(n, estados.get(str(n).lower(), ""), lookup) if n else ""
+    cambios = []
+    for h in histories or []:
+        t = pd.to_datetime(h.get("created"), utc=True, errors="coerce")
+        if pd.isna(t):
+            continue
+        for item in h.get("items", []) or []:
+            if str(item.get("field", "")).lower() == "status":
+                cambios.append((t, item))
+    cambios.sort(key=lambda x: x[0])
+    # before the first change ever (even one after `hasta`), the ticket was in its "from" status
+    linea = [("", cat(cambios[0][1].get("fromString")) if cambios else cat(actual))]
+    for t, item in (c for c in cambios if hasta is None or c[0] <= hasta):
+        c = cat(item.get("toString"))
+        if c and c != linea[-1][1]:
+            linea.append((t.to_pydatetime().astimezone().strftime("%Y-%m-%d %H:%M:%S"), c))
+    return "; ".join(f"{t}|{c}" for t, c in linea if c)
+
+
+def categoria_en(linea: str, momento: pd.Timestamp) -> str:
+    """Category of a `linea_estados` timeline at a (local, naive) moment; "" if unknown."""
+    actual = ""
+    for parte in str(linea or "").split(";"):
+        if "|" not in parte:
+            continue
+        t, c = parte.strip().split("|", 1)
+        if t and pd.Timestamp(t) > momento:
+            break
+        actual = c
+    return actual
 
 
 def _category_since(histories: list[dict], cfg: dict, categoria: str) -> str:
@@ -476,7 +516,7 @@ def load_snapshot(path: str | Path) -> pd.DataFrame:
     df = df.drop(columns=["story_points"], errors="ignore")
     df["num_sprints"] = pd.to_numeric(df["num_sprints"], errors="coerce").fillna(0).astype(int)
     for c in ("verificando_desde", "dias_verificando", "entro_sprint", "salio_sprint", "sprint_inicio",
-              "entro_rfa", "rfa_a_done"):  # columns that older snapshots lack
+              "entro_rfa", "rfa_a_done", "historial_estados"):  # columns that older snapshots lack
         if c not in df:
             df[c] = ""
     for c in ("dias_bloqueado", "dias_verificando"):
