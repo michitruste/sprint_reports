@@ -189,7 +189,9 @@ Notes:
 
 ### Schedule it automatically
 - **Windows:** `powershell -ExecutionPolicy Bypass -File scripts\schedule_windows.ps1`
-  (creates 2 tasks: Tuesday 09:00 start and Tuesday 17:30 close; edit the variables at the top of the script to change day/time/weeks).
+  (creates 3 tasks, every 2 weeks: Wednesday 09:00 start, Tuesday 17:30 close, and mid-sprint on Monday and Friday
+  16:00 of the middle week; all wake the PC, and only the close does not run late if it was missed. Edit the variables at the top of the script to change days/times/weeks or the
+  sprint start date that sets which weeks they run on).
   It also removes the tasks created by older versions (`SprintReport_Inicio` / `SprintReport_Cierre`).
 - **Linux/Mac:** see `scripts/crontab.txt`.
 - Each scheduled run extracts **every team** with a filter, so new teams need no new tasks.
