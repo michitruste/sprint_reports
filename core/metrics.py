@@ -148,7 +148,9 @@ def sprints_previos(txt, actual: str, cfg: dict) -> list[str]:
     """
     orden_actual = _pi_orden(actual)
     vistos = []
-    for x in str(txt or "").split(";"):
+    if txt is None or (isinstance(txt, float) and pd.isna(txt)):  # NaN is truthy: it would be a sprint "nan"
+        txt = ""
+    for x in str(txt).split(";"):
         n = normaliza_sprint(x, cfg)
         if not n or n == actual or n in vistos:
             continue
@@ -171,7 +173,7 @@ def _num_previos(d: pd.DataFrame, sufijo: str, actual: str, cfg: dict) -> pd.Ser
     return (num.fillna(1) - 1).clip(lower=0).astype(int)
 
 
-TRANS_RFA = "→ Ready for Acceptance"
+TRANS_RFA = "Any → Ready for Acceptance"
 TRANS_DONE = "Ready for Acceptance → Done"
 EN_RFA = "In Ready for Acceptance"  # tickets that were in it at the end of each day (not moves)
 EN_DONE = "In Done"
@@ -260,8 +262,7 @@ def ideales_transiciones(tr: pd.DataFrame, res: dict) -> dict[str, list[float]]:
     """Reference ("ideal") lines for the page-2 charts, one value per working day:
     - TRANS_RFA: the tickets that reached Ready for Acceptance, sent evenly every day (0 -> total).
     - TRANS_DONE: the same total accepted evenly one day behind, so both lines close at the end.
-    - EN_RFA (with status history): the gap between those two = about one day of work waiting, down to 0
-      at the close.
+    - EN_RFA (with status history): the sprint average of tickets in Ready for Acceptance (constant line).
     - EN_DONE (with status history): Done growing evenly from day 1 up to everything that was in the
       review stage (Ready for Acceptance + Done) at the close, i.e. all of it accepted."""
     n = len(tr)
@@ -273,10 +274,49 @@ def ideales_transiciones(tr: pd.DataFrame, res: dict) -> dict[str, list[float]]:
     done = total * (i - 1) / (n - 1) if n > 1 else rfa
     out = {TRANS_RFA: rfa, TRANS_DONE: done}
     if res.get("con_historial"):
-        out[EN_RFA] = rfa - done
+        out[EN_RFA] = np.full(n, tr[EN_RFA].mean())
         ini, fin = float(tr[EN_DONE].iloc[0]), float(tr[EN_TOTAL].iloc[-1])
         out[EN_DONE] = ini + (fin - ini) * (i - 1) / (n - 1) if n > 1 else np.array([fin])
     return {k: [round(float(v), 2) for v in vals] for k, vals in out.items()}
+
+
+def lecturas_transiciones(tr: pd.DataFrame, res: dict) -> dict[str, str]:
+    """One plain-language sentence per page-2 chart (same text in the app and the HTML report). Markdown:
+    **bold**, :orange[...] / :green[...] for the verdict. Keys: "llegada" (cumulative chart), "por_dia"
+    (moves per day) and, with status history, "en_estado" (tickets in each stage)."""
+    if tr is None or not len(tr) or not res.get("con_datos"):
+        return {}
+    a, b, n = res[TRANS_RFA], res[TRANS_DONE], res["n_dias"]
+    pct = lambda x, t: f"{x / t:.0%}" if t else "—"
+    dia = lambda idx: pd.Timestamp(tr.at[idx, "date"]).strftime("%a %d %b")
+    out = {}
+    if a["total"]:
+        delta = tr[TRANS_RFA].cumsum() - tr[TRANS_DONE].cumsum()
+        txt = (f"**{a['total']} tickets** reached Ready for Acceptance during the sprint: half of them by "
+               f"**day {a['mitad']} of {n}**, and **{pct(a['ultimos2'], a['total'])}** in the last 2 days.")
+        if n >= 4 and a["mitad"] > 0.6 * n:
+            txt += " :orange[Most of the work arrived late in the sprint.]"
+        elif n >= 4 and a["mitad"] <= n / 2:
+            txt += " :green[Work arrived at a steady pace.]"
+        txt += f" Gap at the end (Δ): **{delta.iloc[-1]:g}** sent and not accepted yet"
+        txt += (f"; the widest was **{delta.max():g}**, on {dia(delta.idxmax())}."
+                if delta.max() > delta.iloc[-1] else ".")
+        out["llegada"] = txt
+    txt = (f"On average **{a['promedio']:g} tickets per day** went to Ready for Acceptance and "
+           f"**{b['promedio']:g} per day** to Done.")
+    if tr[TRANS_RFA].max() > 0:
+        pico = tr[TRANS_RFA].idxmax()
+        txt += f" Busiest day: **{dia(pico)}**, with **{tr.at[pico, TRANS_RFA]}** to Ready for Acceptance."
+    out["por_dia"] = txt
+    if res.get("con_historial"):
+        fin, pico = tr.iloc[-1], tr[EN_RFA].idxmax()
+        txt = (f"At the end: **{fin[EN_DONE]} in Done** and **{fin[EN_RFA]} in Ready for Acceptance** "
+               f"({fin[EN_TOTAL]} in the review stage). On average **{round(float(tr[EN_RFA].mean()), 2):g}** were "
+               f"in Ready for Acceptance each day.")
+        if tr[EN_RFA].max() > fin[EN_RFA]:
+            txt += f" The most in Ready for Acceptance at once: **{tr.at[pico, EN_RFA]}**, on {dia(pico)}."
+        out["en_estado"] = txt
+    return out
 
 
 def margenes_24h(cfg: dict) -> tuple[float, float]:
@@ -337,6 +377,12 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     for c, v in (("categoria_ini", "To Do"), ("status_ini", "")):  # not in the start snapshot: assume not started
         if c in d:
             d[c] = d[c].where(~temprano, v)
+    # the rest of their start columns come from the close row: without them their previous sprints
+    # (carry-in), component, assignee... would be NaN
+    for c in ("sprints", "num_sprints", "assignee", "reporter", "componente", "summary", "issue_type",
+              "priority", "labels"):
+        if f"{c}_ini" in d and f"{c}_fin" in d:
+            d[f"{c}_ini"] = d[f"{c}_ini"].where(~temprano, d[f"{c}_fin"])
     d["regla_24h"] = ""
     d.loc[temprano, "regla_24h"] = "added → committed (entered " + d["horas_tras_inicio"].astype(str) + " h after start)"
     d.loc[dentro, "regla_24h"] = "removed → carry over (left " + antes.round(1).astype(str) + " h before close)"

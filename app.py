@@ -19,7 +19,7 @@ from core.config import (build_jql, create_team, data_root, default_team, delete
                          save_env, save_raw_config, set_default_team, uses_components, data_dir, BASE_DIR,
                          PATRON_SPRINT_DEFAULT, JIRA_CAT, status_lookup)
 from core.export import export_powerbi, to_excel, to_html
-from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
+from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones, lecturas_transiciones, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
 from core.reconstruct import (MODOS_GRUPO, armar_jql_reconstruccion, catalogo_sprints, jql_filtro, reconstruir,
                               sprints_del_grupo, sprints_reconstruibles)
@@ -587,7 +587,7 @@ def transiciones_tab(rep: dict):
     ideal = ideales_transiciones(tr, res)
     pct = lambda x, n: f"{x / n:.0%}" if n else "—"
     k = st.columns(5)
-    k[0].metric("→ Ready for Acc.", a["total"],
+    k[0].metric("Any → Ready for Acc.", a["total"],
                 help="Reached Ready for Acceptance: tickets in the sprint at close whose last move into it (from any other "
                      "status) happened during the sprint." + (f" {a['antes']} more got there before the sprint "
                                                               "started." if a["antes"] else ""))
@@ -605,21 +605,11 @@ def transiciones_tab(rep: dict):
                      "tickets with both moves.")
     rfa, done = tr[TRANS_RFA].cumsum(), tr[TRANS_DONE].cumsum()
     delta = rfa - done
-    # one plain-language sentence with the reading of the chart
-    if a["total"]:
-        lectura = (f"**{a['total']} tickets** reached Ready for Acceptance during the sprint: half of them by "
-                   f"**day {a['mitad']} of {n}**, and **{pct(a['ultimos2'], a['total'])}** in the last 2 days.")
-        if n >= 4 and a["mitad"] > 0.6 * n:
-            lectura += " :orange[Most of the work arrived late in the sprint.]"
-        elif n >= 4 and a["mitad"] <= n / 2:
-            lectura += " :green[Work arrived at a steady pace.]"
-        lectura += f" Gap at the end (Δ): **{delta.iloc[-1]:g}** sent and not accepted yet"
-        lectura += (f"; the widest was **{delta.max():g}**, on "
-                    f"{pd.Timestamp(tr.at[delta.idxmax(), 'date']).strftime('%a %d %b')}."
-                    if delta.max() > delta.iloc[-1] else ".")
-        st.markdown(f":material/lightbulb: {lectura}")
+    lecturas = lecturas_transiciones(tr, res)  # one plain-language sentence per chart (same as the HTML)
+    if "llegada" in lecturas:
+        st.markdown(f":material/lightbulb: {lecturas['llegada']}")
     fig = _lineas_dias(tr, [
-        # Done first so the shading of → Ready for Acceptance fills down to it (the gap)
+        # Done first so the shading of Any → Ready for Acceptance fills down to it (the gap)
         dict(nombre=TRANS_DONE, y=done, color=SERIES[1], orden=1),
         dict(nombre=TRANS_RFA, y=rfa, color=SERIES[0], orden=0, relleno="rgba(42,120,214,.13)"),
         dict(nombre=f"Ideal {TRANS_RFA}", y=ideal[TRANS_RFA], color=SERIES[0], ideal=True, orden=0),
@@ -640,13 +630,7 @@ def transiciones_tab(rep: dict):
                  help="Tickets that moved into Ready for Acceptance and from it to Done on each working day (same "
                       "moves as the chart above, not cumulative). The dashed lines are the average per working day "
                       "of the sprint (total ÷ working days): days far above it are the peaks of the sprint.")
-    pico = tr[TRANS_RFA].idxmax()
-    lectura = (f"On average **{a['promedio']:g} tickets per day** went to Ready for Acceptance and "
-               f"**{b['promedio']:g} per day** to Done.")
-    if tr[TRANS_RFA].max() > 0:
-        lectura += (f" Busiest day: **{pd.Timestamp(tr.at[pico, 'date']).strftime('%a %d %b')}**, with "
-                    f"**{tr.at[pico, TRANS_RFA]}** to Ready for Acceptance.")
-    st.markdown(f":material/lightbulb: {lectura}")
+    st.markdown(f":material/lightbulb: {lecturas['por_dia']}")
     _barras_dias(tr, [(TRANS_RFA, tr[TRANS_RFA], SERIES[0], a["promedio"]),
                       (TRANS_DONE, tr[TRANS_DONE], SERIES[1], b["promedio"])], "tickets per day")
 
@@ -656,25 +640,20 @@ def transiciones_tab(rep: dict):
                       "last day: at the moment of the snapshot). Unlike the charts above, a ticket counts every day it "
                       "stays there. Ready for Acceptance growing while Done stays flat means acceptance is not "
                       "keeping up; Done includes tickets that got there without going through Ready for Acceptance. "
-                      "The green line is both together: all the work in the review stage. Dashed lines = ideal: "
-                      "Ready for Acceptance holds about one day of work and empties by the close; Done grows evenly "
+                      "The green line is both together: all the work in the review stage. Dashed lines: the average "
+                      "of tickets in Ready for Acceptance during the sprint, and the ideal for Done, growing evenly "
                       "up to everything that was in the review stage at the close (all of it accepted).")
     if not res.get("con_historial"):
         st.info("No status history in these snapshots: it comes from snapshots taken from now on or sprints "
                 "rebuilt again.", icon=":material/info:")
         return
-    fin, pico = tr.iloc[-1], tr[EN_RFA].idxmax()
-    lectura = (f"At the end: **{fin[EN_DONE]} in Done** and **{fin[EN_RFA]} in Ready for Acceptance** "
-               f"({fin[EN_TOTAL]} in the review stage).")
-    if tr[EN_RFA].max() > fin[EN_RFA]:
-        lectura += (f" The most in Ready for Acceptance at once: **{tr.at[pico, EN_RFA]}**, on "
-                    f"{pd.Timestamp(tr.at[pico, 'date']).strftime('%a %d %b')}.")
-    st.markdown(f":material/lightbulb: {lectura}")
+    st.markdown(f":material/lightbulb: {lecturas['en_estado']}")
     fig = _lineas_dias(tr, [
         dict(nombre="Total in review stage", y=tr[EN_TOTAL], color=VERDE, ancho=7),
         dict(nombre=EN_RFA, y=tr[EN_RFA], color=SERIES[0]),
         dict(nombre=EN_DONE, y=tr[EN_DONE], color=SERIES[1]),
-        dict(nombre=f"Ideal {EN_RFA}", y=ideal[EN_RFA], color=SERIES[0], ideal=True, orden=1),
+        dict(nombre=f"Average {EN_RFA} ({ideal[EN_RFA][0]:g})", y=ideal[EN_RFA], color=SERIES[0], ideal=True,
+             orden=1),
         dict(nombre=f"Ideal {EN_DONE}", y=ideal[EN_DONE], color=SERIES[1], ideal=True, orden=2)])
     _mostrar_dias(fig, tr, "tickets", height=380)
 

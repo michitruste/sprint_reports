@@ -123,12 +123,13 @@ the same moves **per day** (not cumulative), with the **average per working day*
 flat and jump on the last days the team sends work late; if Ready for Acceptance rises steadily but Done jumps at
 the end, acceptance happens late. A second line chart shows how many tickets **were** in Ready for Acceptance and in Done at the
 end of each working day (a ticket counts every day it stays there), from each ticket's status timeline
-(`historial_estados`); its green line is both together (all the work in the review stage). Its dashed ideal lines:
-Ready for Acceptance holds about one day of work and empties by the close, and Done grows evenly up to everything that
-was in the review stage at the close.
+(`historial_estados`); its green line is both together (all the work in the review stage). Its dashed lines: the
+average of tickets in Ready for Acceptance during the sprint (constant), and the ideal for Done, growing evenly up to
+everything that was in the review stage at the close.
 The dates come from the Jira history (snapshots taken from now on with
 `carry_in_con_historial: true`, or rebuilt sprints) and are also in the Excel (sheet *2b Transitions by day*), the
-HTML report and `ticket_detail.csv`.
+HTML report and `ticket_detail.csv`. The HTML report shows the same three charts (shaded gap and Δ, ideal and average
+lines, weekends left out, last 2 days) with the same KPIs and reading sentences as the app.
 
 **24 h rule** (Settings → Metrics & formulas; `metricas.horas_added_committed` / `horas_removed_carry_over`):
 - tickets that entered the sprint up to N hours after it **started in Jira** count as **committed**, not added

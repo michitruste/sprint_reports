@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import html
 import io
+import re
 from datetime import datetime
 
 import pandas as pd
 
 from .config import data_dir, data_root, list_teams, load_raw_config, normaliza_sprint
-from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones,
+from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones, lecturas_transiciones,
                       SEGMENTOS, build_report, detail_table, format_value, history)
 from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, opciones_sprint
 
@@ -161,66 +162,158 @@ def to_excel(rep: dict) -> bytes:
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 
 
-def _svg_lineas(dias: list, series: dict) -> str:
-    """Simple SVG line chart: x = sprint days (D1, D2...), series = {name: (color, values[, ideal])}; ideal
-    series are dashed, without points or end label."""
-    n = len(dias)
-    tope = max([max(sp[1]) for sp in series.values() if len(sp[1])] + [1])
-    W, H, L, B, T = 720, 220, 34, 26, 16  # size and left / bottom / top margins
-    x = lambda i: L + (i * (W - L - 12) / max(n - 1, 1))
+def _paso_eje(tope: float) -> float:
+    """Round step for about 4-5 gridlines up to `tope`."""
+    for p in (1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000):
+        if tope / p <= 5:
+            return p
+    return max(1.0, round(tope / 5))
+
+
+def _svg_dias(tr: pd.DataFrame, lineas: list = (), barras: list = (), relleno: tuple | None = None,
+              delta: bool = False, ultimos2: bool = False) -> str:
+    """SVG chart by working day, like the app's page-2 charts (one slot per day, labels D1 + date).
+    lineas = [(name, values, color, kind)], kind: "solid", "wide" (total, drawn thick and underneath) or "ideal"
+    (dashed); barras = [(name, values, color, average per day)], grouped, each average as a dashed line;
+    relleno = (color, upper, lower): area shaded between two series; delta: bracket with upper - lower at the
+    last day; ultimos2: shade the last 2 days. A dotted divider marks each skipped weekend."""
+    n = len(tr)
+    if not n:
+        return ""
+    W, H, L, R, T, B = 760, 260, 34, 84, 24, 34  # size and left / right / top / bottom margins
+    valores = [v for _, vals, *_ in list(lineas) + list(barras) for v in vals] + [p for *_, p in barras]
+    paso = _paso_eje(max(valores + [1]) * (1.12 if barras else 1.04))
+    tope = paso * -(-max(valores + [1]) * (1.12 if barras else 1.04) // paso)
+    slot = (W - L - R) / n
+    x = lambda i: L + (i + 0.5) * slot
     y = lambda v: T + (H - T - B) * (1 - v / tope)
-    svg = "".join(f"<line x1='{L}' x2='{W - 12}' y1='{y(v):.1f}' y2='{y(v):.1f}' stroke='#8884' stroke-width='1'/>"
-                  f"<text x='{L - 6}' y='{y(v) + 4:.1f}' font-size='10' text-anchor='end' fill='currentColor'>"
-                  f"{v:g}</text>" for v in sorted({0, round(tope / 2), tope}))
-    svg += "".join(f"<text x='{x(i):.1f}' y='{H - 8}' font-size='10' text-anchor='middle' fill='currentColor'>"
-                   f"D{int(d)}</text>" for i, d in enumerate(dias))
-    for nombre, sp in series.items():
-        col, vals = sp[0], sp[1]
-        pts = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(vals))
-        if len(sp) > 2 and sp[2]:  # ideal line
-            svg += (f"<polyline points='{pts}' fill='none' stroke='{col}' stroke-width='1.5' "
-                    f"stroke-dasharray='6 4' opacity='.7'/>")
+    gris, svg = "#8888", []
+    if ultimos2 and n > 2:
+        svg.append(f"<rect x='{L + (n - 2) * slot:.1f}' y='{T}' width='{2 * slot:.1f}' height='{H - T - B}' "
+                   f"fill='#8882'/><text x='{L + (n - 1) * slot:.1f}' y='{H - B - 5}' font-size='10' "
+                   f"text-anchor='middle' fill='{gris}'>last 2 days</text>")
+    v = 0
+    while v <= tope + 1e-9:  # gridlines
+        svg.append(f"<line x1='{L}' x2='{W - R}' y1='{y(v):.1f}' y2='{y(v):.1f}' stroke='#8884' stroke-width='1'/>"
+                   f"<text x='{L - 6}' y='{y(v) + 4:.1f}' font-size='10' text-anchor='end' fill='currentColor'>"
+                   f"{v:g}</text>")
+        v += paso
+    fechas = pd.to_datetime(tr["date"])
+    for i in range(n):
+        svg.append(f"<text x='{x(i):.1f}' y='{H - 18}' font-size='10' text-anchor='middle' fill='currentColor'>"
+                   f"D{int(tr['day'].iloc[i])}</text><text x='{x(i):.1f}' y='{H - 6}' font-size='9' "
+                   f"text-anchor='middle' fill='{gris}'>{fechas.iloc[i]:%a %d}</text>")
+        if i and (fechas.iloc[i] - fechas.iloc[i - 1]).days > 1:
+            xw = L + i * slot
+            svg.append(f"<line x1='{xw:.1f}' x2='{xw:.1f}' y1='{T}' y2='{H - B}' stroke='{gris}' "
+                       f"stroke-dasharray='2 3'/><text x='{xw:.1f}' y='{T - 6}' font-size='9' text-anchor='middle' "
+                       f"fill='{gris}'>weekend</text>")
+    pts = lambda vals: " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(vals))
+    if relleno:
+        col, arriba, abajo = relleno
+        poly = pts(arriba) + " " + " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in reversed(list(enumerate(abajo))))
+        svg.append(f"<polygon points='{poly}' fill='{col}' fill-opacity='.15' stroke='none'/>")
+    if barras:
+        ancho = slot * 0.7 / len(barras)
+        for k, (nombre, vals, col, _) in enumerate(barras):
+            for i, v in enumerate(vals):
+                if not v:
+                    continue
+                bx = x(i) - slot * 0.35 + k * ancho
+                svg.append(f"<rect x='{bx + 1:.1f}' y='{y(v):.1f}' width='{ancho - 2:.1f}' height='{y(0) - y(v):.1f}' "
+                           f"fill='{col}' rx='2'><title>D{int(tr['day'].iloc[i])} · {html.escape(nombre)}: {v:g}"
+                           f"</title></rect><text x='{bx + ancho / 2:.1f}' y='{y(v) - 4:.1f}' font-size='10' "
+                           f"text-anchor='middle' fill='currentColor'>{v:g}</text>")
+        proms = [p for *_, p in barras]
+        for nombre, _, col, prom in barras:
+            dy = -5 if prom >= max(proms) else 13  # two close averages: higher label up, the other down
+            svg.append(f"<line x1='{L}' x2='{W - R}' y1='{y(prom):.1f}' y2='{y(prom):.1f}' stroke='{col}' "
+                       f"stroke-width='1.8' stroke-dasharray='6 4'/><text x='{W - R + 4}' y='{y(prom) + dy:.1f}' "
+                       f"font-size='11' fill='{col}'>avg {prom:g}/day</text>")
+    etiquetados = set()
+    for nombre, vals, col, tipo in sorted(lineas, key=lambda s: {"wide": 0, "solid": 1, "ideal": 2}[s[3]]):
+        vals = [float(v) for v in vals]
+        if tipo == "ideal":
+            svg.append(f"<polyline points='{pts(vals)}' fill='none' stroke='{col}' stroke-width='1.6' "
+                       f"stroke-dasharray='6 4' opacity='.75'/>")
             continue
-        svg += f"<polyline points='{pts}' fill='none' stroke='{col}' stroke-width='2.5'/>"
-        svg += "".join(f"<circle cx='{x(i):.1f}' cy='{y(v):.1f}' r='3' fill='{col}'><title>D{int(dias[i])} · "
-                       f"{html.escape(nombre)}: {v:g}</title></circle>" for i, v in enumerate(vals))
-        svg += (f"<text x='{x(n - 1) + 4:.1f}' y='{y(vals[-1]) - 6:.1f}' font-size='11' font-weight='600' "
-                f"text-anchor='end' fill='{col}'>{vals[-1]:g}</text>")
-    leyenda = "".join(f"<span><i style='background:{sp[0]}'></i>{html.escape(n_)}</span>" for n_, sp in series.items())
+        svg.append(f"<polyline points='{pts(vals)}' fill='none' stroke='{col}' "
+                   f"stroke-width='{7 if tipo == 'wide' else 2.5}' opacity='{.6 if tipo == 'wide' else 1}' "
+                   f"stroke-linejoin='round'/>")
+        svg.extend(f"<circle cx='{x(i):.1f}' cy='{y(v):.1f}' r='{4 if tipo == 'wide' else 3}' fill='{col}'>"
+                   f"<title>D{int(tr['day'].iloc[i])} · {html.escape(nombre)}: {v:g}</title></circle>"
+                   for i, v in enumerate(vals))
+        if vals[-1] not in etiquetados:
+            etiquetados.add(vals[-1])
+            svg.append(f"<text x='{x(n - 1) + 7:.1f}' y='{y(vals[-1]) + 4:.1f}' font-size='12' font-weight='600' "
+                       f"fill='{col}'>{vals[-1]:g}</text>")
+    if delta and relleno:
+        _, arriba, abajo = relleno
+        d, xd, y1, y2 = arriba[-1] - abajo[-1], x(n - 1) + 30, y(arriba[-1]), y(abajo[-1])
+        if d:
+            svg.append(f"<path d='M{xd - 4:.1f},{y1:.1f}H{xd:.1f}V{y2:.1f}H{xd - 4:.1f}' fill='none' stroke='{gris}' "
+                       f"stroke-width='1.5'/><text x='{xd + 5:.1f}' y='{(y1 + y2) / 2 + 4:.1f}' font-size='13' "
+                       f"font-weight='700' fill='{gris}'>Δ {d:g}</text>")
+    nombres = [(nm, col, tipo) for nm, _, col, tipo in lineas] + [(nm, col, "bar") for nm, _, col, _ in barras]
+    leyenda = "".join(
+        f"<span><i style='background:none;border-top:2px dashed {col};height:0;width:16px;vertical-align:3px'>"
+        f"</i>{html.escape(nm)}</span>" if tipo == "ideal" else
+        f"<span><i style='background:{col}{';height:6px;width:16px;vertical-align:1px' if tipo == 'wide' else ''}'>"
+        f"</i>{html.escape(nm)}</span>" for nm, col, tipo in nombres)
     return (f"<div class='legend'>{leyenda}</div>"
-            f"<svg viewBox='0 0 {W} {H}' style='width:100%;max-width:{W}px;height:auto'>{svg}</svg>")
+            f"<svg viewBox='0 0 {W} {H}' style='width:100%;max-width:{W}px;height:auto'>{''.join(svg)}</svg>")
+
+
+def _md_html(txt: str) -> str:
+    """The app's markdown insight sentences -> HTML (**bold**, :orange[...], :green[...])."""
+    t = html.escape(txt, quote=False)
+    t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
+    return re.sub(r":(orange|green)\[(.+?)\]",
+                  lambda m: f"<span style='color:{'#d9730d' if m[1] == 'orange' else 'var(--ok)'};"
+                            f"font-weight:600'>{m[2]}</span>", t)
 
 
 def _transiciones_html(rep: dict) -> str:
-    """Page 2: cumulative tickets moved into Ready for Acceptance / from it to Done, and tickets that were in
-    Ready for Acceptance each day (SVG lines)."""
+    """Page 2 like the app: transition KPIs; cumulative moves into Ready for Acceptance / to Done (gap shaded,
+    Δ, ideal lines); moves per day with the average; tickets in each stage every day. Each chart with its
+    plain-language reading."""
     tr, res = rep.get("transiciones"), rep.get("transiciones_resumen") or {}
     if tr is None or not res.get("con_datos"):
         return ""
-    dias, ideal = tr["day"].tolist(), ideales_transiciones(tr, res)
-    series = {TRANS_RFA: ("#2a78d6", tr[TRANS_RFA].cumsum().tolist()),  # same colors as the app chart
-              TRANS_DONE: ("#eb6834", tr[TRANS_DONE].cumsum().tolist()),
-              f"Ideal {TRANS_RFA}": ("#2a78d6", ideal[TRANS_RFA], True),
-              f"Ideal {TRANS_DONE}": ("#eb6834", ideal[TRANS_DONE], True)}
-    delta = int(tr[TRANS_RFA].sum() - tr[TRANS_DONE].sum())
     a, b = res[TRANS_RFA], res[TRANS_DONE]
-    resumen = (f"Reached Ready for Acceptance: <b>{a['total']}</b> ({a['ultimos2']} in the last 2 days, "
-               f"average <b>{a['promedio']:g}</b> per day) · "
-               f"Ready for Acceptance → Done: <b>{b['total']}</b> ({b['ultimos2']} in the last 2 days, "
-               f"average <b>{b['promedio']:g}</b> per day)"
-               + (f" · average working days in Ready for Acceptance: <b>{res['dias_rfa_done']}</b>"
-                  if res.get("dias_rfa_done") is not None else "")
-               + f" · gap at the end (Δ, sent and not accepted yet): <b>{delta}</b>")
-    out = (f"<h3 class='muted' style='font-size:14px;margin-top:18px'>When tickets reach Ready for Acceptance "
-           f"and Done (cumulative tickets per working day, Mon–Fri; D1 = sprint start)</h3>{_svg_lineas(dias, series)}"
-           f"<p class='muted' style='font-size:12px'>{resumen}</p>")
+    ideal, lect = ideales_transiciones(tr, res), lecturas_transiciones(tr, res)
+    pct = lambda x_, t: f"{x_ / t:.0%}" if t else "—"
+    tile = lambda k, v, s="": (f"<div class='kpi'><div class='k'>{html.escape(k)}</div><div class='v'>{html.escape(str(v))}"
+                               f"</div><div class='s'>{html.escape(s)}</div></div>")
+    kpis = "".join([tile("Any → Ready for Acc.", a["total"]),
+                    tile("… in the last 2 days", pct(a["ultimos2"], a["total"]), f"{a['ultimos2']} tickets"),
+                    tile("Accepted → Done", b["total"]),
+                    tile("… in the last 2 days", pct(b["ultimos2"], b["total"]), f"{b['ultimos2']} tickets"),
+                    tile("Days to accept", "—" if res["dias_rfa_done"] is None else res["dias_rfa_done"],
+                         "working days")])
+    h3 = lambda t: f"<h3 class='muted' style='font-size:14px;margin-top:22px'>{t}</h3>"
+    lectura = lambda k: f"<p class='insight'>💡 {_md_html(lect[k])}</p>" if k in lect else ""
+    rfa, done = tr[TRANS_RFA].cumsum().tolist(), tr[TRANS_DONE].cumsum().tolist()
+    azul, naranja = SERIES[0], SERIES[1]  # same colors as the app charts
+    out = (h3("When tickets reach Ready for Acceptance and Done (cumulative, working days Mon–Fri; "
+              "shaded = gap Δ, sent and not accepted yet; dashed = ideal)")
+           + f"<div class='kpis'>{kpis}</div>" + lectura("llegada")
+           + _svg_dias(tr, lineas=[(TRANS_RFA, rfa, azul, "solid"), (TRANS_DONE, done, naranja, "solid"),
+                                   (f"Ideal {TRANS_RFA}", ideal[TRANS_RFA], azul, "ideal"),
+                                   (f"Ideal {TRANS_DONE}", ideal[TRANS_DONE], naranja, "ideal")],
+                       relleno=(azul, rfa, done), delta=True, ultimos2=True)
+           + h3("Tickets moved to Ready for Acceptance and Done per day (dashed = average per working day)")
+           + lectura("por_dia")
+           + _svg_dias(tr, barras=[(TRANS_RFA, tr[TRANS_RFA].tolist(), azul, a["promedio"]),
+                                   (TRANS_DONE, tr[TRANS_DONE].tolist(), naranja, b["promedio"])]))
     if res.get("con_historial"):
-        out += (f"<h3 class='muted' style='font-size:14px;margin-top:18px'>Tickets in Ready for Acceptance and Done "
-                f"each working day (at the end of the day)</h3>"
-                + _svg_lineas(dias, {EN_RFA: ("#2a78d6", tr[EN_RFA].tolist()), EN_DONE: ("#eb6834", tr[EN_DONE].tolist()),
-                                    "Total in review stage": ("#1baf7a", tr[EN_TOTAL].tolist()),
-                                    f"Ideal {EN_RFA}": ("#2a78d6", ideal[EN_RFA], True),
-                                    f"Ideal {EN_DONE}": ("#eb6834", ideal[EN_DONE], True)}))
+        out += (h3("Tickets in Ready for Acceptance and Done each working day (at the end of the day)")
+                + lectura("en_estado")
+                + _svg_dias(tr, lineas=[("Total in review stage", tr[EN_TOTAL].tolist(), SERIES[2], "wide"),
+                                        (EN_RFA, tr[EN_RFA].tolist(), azul, "solid"),
+                                        (EN_DONE, tr[EN_DONE].tolist(), naranja, "solid"),
+                                        (f"Average {EN_RFA} ({ideal[EN_RFA][0]:g})", ideal[EN_RFA], azul, "ideal"),
+                                        (f"Ideal {EN_DONE}", ideal[EN_DONE], naranja, "ideal")]))
     return out
 
 
@@ -400,6 +493,7 @@ th{{font-weight:600;color:var(--ink2);position:sticky;top:0;background:var(--car
 .legend{{display:flex;gap:14px;font-size:12px;color:var(--ink2);margin:8px 0 6px}}
 .legend i{{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}}
 .legend{{flex-wrap:wrap}}
+.insight{{font-size:13px;margin:8px 0 2px;line-height:1.5}}
 .srow{{display:grid;grid-template-columns:150px 1fr;gap:10px;align-items:start;margin:10px 0}}
 .srow .lbl{{font-size:13px;color:var(--ink2);text-align:right;line-height:28px}}
 .stack{{display:flex;height:28px;min-width:2px;position:relative}}
