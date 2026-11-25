@@ -1021,11 +1021,31 @@ def pagina_extraccion():
     if lst.empty:
         st.caption("None yet.")
     else:
-        vista = lst.drop(columns="archivo").assign(tipo=lst["tipo"].map(tipo_txt)) \
-                   .rename(columns={"tipo": "type", "fecha": "date", "fuente": "source"})
-        st.dataframe(vista, hide_index=True, use_container_width=True)
+        # one folder per sprint (latest sprint first and open), split into taken on time / rebuilt
+        orden = lst.assign(fecha=lst["fecha"].astype(str)).groupby("sprint")["fecha"].max() \
+                   .sort_values(ascending=False).index
+        fuentes = {"snapshot": ("Taken on time", ":material/photo_camera:"),
+                   FUENTE_CHANGELOG: ("Rebuilt from Jira history", ":material/history:")}
+        for i, sp in enumerate(orden):
+            g = lst[lst["sprint"] == sp]
+            partes = [f"{(g['fuente'] == f).sum()} {txt.split()[0].lower()}" for f, (txt, _) in fuentes.items()
+                      if (g["fuente"] == f).any()]
+            with st.expander(f"{sp} · {len(g)} snapshot(s) ({', '.join(partes)}) · latest {str(g['fecha'].max())[:16]}",
+                             icon=":material/folder:", expanded=i == 0):
+                for f, (txt, icono) in fuentes.items():
+                    sub = g[g["fuente"] == f].sort_values("fecha")
+                    if sub.empty:
+                        continue
+                    st.markdown(f"{icono} **{txt}**")
+                    st.dataframe(sub.assign(tipo=sub["tipo"].map(tipo_txt))[["tipo", "fecha", "tickets"]]
+                                 .rename(columns={"tipo": "type", "fecha": "date"}),
+                                 hide_index=True, use_container_width=True)
         with st.expander("Delete a snapshot", icon=":material/delete:"):
-            opts = {f"{r['sprint']} · {tipo_txt(r['tipo'])} · {r['fecha']}": r["archivo"] for _, r in lst.iterrows()}
+            sp_del = st.selectbox("Sprint", list(orden), key="borrar_sprint")
+            g = lst[lst["sprint"] == sp_del].sort_values("fecha")
+            opts = {f"{tipo_txt(r['tipo'])} · {r['fecha']}"
+                    + (" · from Jira history" if r["fuente"] == FUENTE_CHANGELOG else ""): r["archivo"]
+                    for _, r in g.iterrows()}
             sel = st.selectbox("Snapshot", list(opts))
             ok = st.checkbox("I confirm I want to delete it (cannot be undone)")
             if st.button("Delete", disabled=not ok):
