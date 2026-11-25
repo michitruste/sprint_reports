@@ -229,6 +229,16 @@ def pagina_reporte():
     if ini_opts.empty:
         st.warning("This sprint has no **start** snapshot; the oldest available one is used as the commitment.")
         ini_opts = g.sort_values("fecha")
+    # sprint with both kinds: quick switch between the snapshots taken on time and the rebuilt ones
+    # (Mix = every option, real ones first, as before). A list left empty by the filter is kept whole.
+    if "fuente" in g and g["fuente"].nunique() > 1:
+        fuente_sel = st.sidebar.radio("Source", ["Snapshots", "Rebuilt", "Mix"], horizontal=True, key="fuente_reporte",
+                                      help="**Snapshots**: taken on time · **Rebuilt**: from the Jira history · "
+                                           "**Mix**: every option, to combine e.g. a real start with a rebuilt close.")
+        if fuente_sel != "Mix":
+            f = FUENTE_CHANGELOG if fuente_sel == "Rebuilt" else "snapshot"
+            ini_opts = ini_opts[ini_opts["fuente"] == f] if (ini_opts["fuente"] == f).any() else ini_opts
+            fin_opts = fin_opts[fin_opts["fuente"] == f] if (fin_opts["fuente"] == f).any() else fin_opts
     label = lambda r: (f"{tipo_txt(r['tipo'])} · {r['fecha']} ({r['tickets']} tickets)"
                        + (" · from Jira history" if r.get("fuente") == FUENTE_CHANGELOG else ""))
     ini_lbl = {label(r): r["archivo"] for _, r in ini_opts.iterrows()}
