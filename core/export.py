@@ -11,7 +11,7 @@ import pandas as pd
 
 from .config import data_dir, data_root, list_teams, load_env, load_raw_config, normaliza_sprint
 from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones, lecturas_transiciones,
-                      SEGMENTOS, build_report, detail_table, format_value, history, resumen_por_dia)
+                      SEGMENTOS, build_report, comentario_del_dia, detail_table, format_value, history, resumen_por_dia)
 from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, opciones_sprint
 
 # Raw snapshot columns (internal names) -> English names for Power BI
@@ -375,20 +375,56 @@ def _matriz_por_dia(rep: dict, clave: str, base: str = "") -> str:
                + tile(f"Average longest {col_dias}", f"{r['promedio_max']:g} d", "per ticket")
                + "</div>")
     head = "".join(f"<th>{html.escape(d.replace('Day ', 'D'))}<br>{html.escape(f[:3])}</th>" for d, f in zip(dias, fechas))
+    con_com = bool(pdia.get("con_comentarios"))
     filas = []
-    for _, r in df.iterrows():
-        celdas = "".join(
-            "<td></td>" if pd.isna(r[d]) else
-            f"<td class='on' style='background:{color}38' title='{html.escape(str(r['Ticket']))} · {html.escape(d)}: "
-            f"{int(r[d])} d'>{int(r[d])}</td>" for d in dias)
-        filas.append(f"<tr><th class='tk' title='{html.escape(str(r['Summary']))}'>{_ticket(r['Ticket'], base)}"
-                     f"</th>{celdas}</tr>")
+    for _, fila in df.iterrows():
+        celdas = []
+        for k, d in enumerate(dias):
+            if pd.isna(fila[d]):
+                celdas.append("<td></td>")
+                continue
+            c = comentario_del_dia(pdia, fila["Ticket"], k) if con_com else None
+            nota = (f"\nLast comment ({c['t']:%a %d %b %H:%M}): " + (f"{c['autor']}: " if c["autor"] else "")
+                    + c["texto"][:300]) if c else ""
+            marca = " cm" if c and c["nuevo"] else ""
+            celdas.append(f"<td class='on{marca}' style='background:{color}38' title='{html.escape(str(fila['Ticket']))}"
+                          f" · {html.escape(d)}: {int(fila[d])} d{html.escape(nota)}'>{int(fila[d])}</td>")
+        filas.append(f"<tr><th class='tk' title='{html.escape(str(fila['Summary']))}'>{_ticket(fila['Ticket'], base)}"
+                     f"</th>{''.join(celdas)}</tr>")
     total = "".join(f"<td><b>{int(df[d].notna().sum())}</b></td>" for d in dias)
+    leyenda = (f"<div class='legend'><span><i style='background:{color}38'></i>{html.escape(estado.capitalize())} "
+               "(number = days in that state, calendar days like the table) · empty = not " + html.escape(estado)
+               + (" · <b class='cm-key'>•</b> = a comment was written that day (hover a cell for the last comment)"
+                  if con_com else "") + " · hover a ticket for its summary</span></div>")
     return (h3 + resumen + f"<div class='scroll'><table class='mx'><thead><tr><th></th>{head}</tr></thead><tbody>"
             + "".join(filas) + f"<tr class='tot'><th class='tk'>Total</th>{total}</tr></tbody></table></div>"
-            + f"<div class='legend'><span><i style='background:{color}38'></i>{html.escape(estado.capitalize())} "
-              "(number = days in that state, calendar days like the table) · empty = not "
-            + html.escape(estado) + " · hover a ticket for its summary</span></div>")
+            + leyenda + _comentarios_html(pdia, df, base))
+
+
+def _comentarios_html(pdia: dict, df: pd.DataFrame, base: str = "") -> str:
+    """Comments written during the sprint by the tickets of the day-by-day grid, by ticket and sprint day
+    (the printable version of the cell tooltips). Empty without comments."""
+    if not pdia.get("con_comentarios"):
+        return ("<p class='muted' style='font-size:12px'>The comments of each day come from snapshots taken from now "
+                "on or sprints rebuilt again.</p>")
+    momentos, inicio = pdia["momentos"], pdia["inicio"]
+    dia_de = lambda t: next((k for k, m in enumerate(momentos) if t <= m), None)
+    bloques = []
+    for ticket in df["Ticket"]:
+        items = []
+        for t, autor, texto in (pdia.get("comentarios") or {}).get(ticket) or []:
+            k = dia_de(t) if t >= inicio else None
+            if k is None:
+                continue
+            items.append(f"<li><span class='muted'>{html.escape(pdia['dias'][k].replace('Day ', 'D'))} · "
+                         f"{t:%a %d %b %H:%M}</span> " + (f"<b>{html.escape(autor)}:</b> " if autor else "")
+                         + f"{html.escape(texto)}</li>")
+        if items:
+            bloques.append(f"<div class='com'><div>{_ticket(ticket, base)}</div><ul>{''.join(items)}</ul></div>")
+    if not bloques:
+        return "<p class='muted' style='font-size:12px'>No comments were written on these tickets during the sprint.</p>"
+    return ("<details class='coms' open><summary>Comments during the sprint "
+            f"({sum(b.count('<li>') for b in bloques)})</summary>{''.join(bloques)}</details>")
 
 
 def _scroll_table(df: pd.DataFrame, vacio: str, style: str = "", ok: bool = True, base: str = "") -> str:
@@ -607,6 +643,11 @@ th{{font-weight:600;color:var(--ink2);position:sticky;top:0;background:var(--car
 @media print{{.mx td.on{{-webkit-print-color-adjust:exact;print-color-adjust:exact}}}}
 a.jira{{color:var(--link);text-decoration:none}}a.jira:hover{{text-decoration:underline}}
 @media print{{a.jira{{color:inherit}}}}
+.mx td.cm{{position:relative}}.mx td.cm::after{{content:"•";position:absolute;top:-2px;right:3px;font-size:13px;color:var(--ink)}}
+.cm-key{{color:var(--ink)}}
+.coms{{margin:10px 0 4px;font-size:13px}}.coms summary{{cursor:pointer;color:var(--ink2);font-size:14px;margin-bottom:6px}}
+.com{{display:grid;grid-template-columns:90px 1fr;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}}
+.com ul{{margin:0;padding-left:16px}}.com li{{margin:2px 0}}
 .empty.ok::before{{content:"✔ ";color:var(--ok)}}
 .grid2{{display:grid;grid-template-columns:1fr 1fr;gap:20px}}@media(max-width:800px){{.grid2{{grid-template-columns:1fr}}}}
 .grid3{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px}}

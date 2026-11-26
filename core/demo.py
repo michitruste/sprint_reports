@@ -1,6 +1,7 @@
 """Generates sample snapshots to try the app without connecting to Jira."""
 from __future__ import annotations
 
+import json
 import random
 from datetime import datetime, timedelta
 
@@ -100,6 +101,17 @@ def _con_historia(fila: dict, cat_ini: str, t_ini: datetime, t_fin: datetime, rn
         fila["bloqueado_desde"], fila["dias_bloqueado"] = f"{desde:{_TXT}}", (t_fin - desde).days
     if fila["categoria"] == "Verifying":
         fila["verificando_desde"], fila["dias_verificando"] = f"{desde:{_TXT}}", (t_fin - desde).days
+    # comments of the tickets blocked or in verifying at some point (day-by-day view of pages 4 and 5)
+    if "Blocked" in h["historial_estados"] or "Verifying" in h["historial_estados"]:
+        segundos = int((t_fin - t_ini).total_seconds())
+        momentos = [t_ini - timedelta(days=rnd.randint(1, 4))] if rnd.random() < .5 else []
+        momentos += [t_ini + timedelta(seconds=rnd.randint(1800, segundos - 1800)) for _ in range(rnd.randint(0, 4))]
+        comentarios = [{"t": f"{t:{_TXT}}", "a": rnd.choice(NOMBRES[:-1]), "x": rnd.choice(COMENTARIOS)}
+                       for t in sorted(momentos)]
+        fila["comentarios_sprint"] = json.dumps(comentarios, ensure_ascii=False) if comentarios else ""
+        ultimo = comentarios[-1] if comentarios else None
+        fila["ultimo_comentario"] = f"{ultimo['a']}: {ultimo['x']}" if ultimo else ""
+        fila["fecha_ultimo_comentario"] = ultimo["t"] if ultimo else ""
     return fila
 
 

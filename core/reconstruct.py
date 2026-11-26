@@ -27,10 +27,11 @@ import pandas as pd
 
 from .config import build_jql, jql_reemplaza_sprint, normaliza_sprint, parse_filter_id, status_lookup
 from .jira_client import JiraClient
-from .snapshots import (CAT_VERIFYING, FUENTE_CHANGELOG, _adf_text, _blocked_since, _category_since, add_days,
+from .snapshots import (CAT_VERIFYING, FUENTE_CHANGELOG, _blocked_since, _category_since, add_days,
                         categoria_de,
                         client_from_env, es_bloqueado, normalize, parse_sprints, requested_fields,
-                        linea_bloqueo, linea_estados, save_snapshot, transiciones)
+                        comentarios_sprint, linea_bloqueo, linea_estados, paso_por, save_snapshot, transiciones,
+                        ultimo_comentario)
 
 
 # ------------------------------------------------------------------ helpers
@@ -504,19 +505,6 @@ def salidas_del_sprint(cfg: dict, client: JiraClient, ctx: dict, claves: list[st
     return filas.loc[fuera]
 
 
-def _ultimo_comentario_antes(client: JiraClient, key: str, t: pd.Timestamp) -> tuple[str, str]:
-    validos = [c for c in client.comments(key) if (ts(c.get("created")) or t) <= t]
-    if not validos:
-        return "", ""
-    c = max(validos, key=lambda x: ts(x.get("created")) or t)
-    body = c.get("body", "")
-    texto = " ".join((body if isinstance(body, str) else _adf_text(body)).split())
-    if len(texto) > 500:
-        texto = texto[:497] + "..."
-    autor = (c.get("author") or {}).get("displayName", "")
-    return (f"{autor}: {texto}" if autor else texto), str(c.get("created", ""))[:19].replace("T", " ")
-
-
 def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=print,
                 modo: str | None = None, catalogo: dict | None = None) -> dict:
     """Rebuilds and saves the start (and close, if the sprint is completed) snapshots of `sprint`
@@ -612,10 +600,17 @@ def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=pr
         if en_fin:
             fila = _fila_en(base, hist, periodos, en_fin["complete"], en_fin, catalogo, cfg, estados, lookup,
                             t_estancia=salida[0]["hasta"] - pd.Timedelta(seconds=1) if salida else None)
-            if fila["bloqueado"] or fila["categoria"] == CAT_VERIFYING:
+            # comments: the last one up to the close, and those of the sprint (day-by-day view of pages 4 and 5)
+            # for the tickets blocked or in verifying at close or at some point during the sprint
+            ini_local = pd.Timestamp(_local(min(g["start"] for g in grupo)))
+            if fila["bloqueado"] or fila["categoria"] == CAT_VERIFYING \
+                    or paso_por(fila["historial_bloqueo"], "Yes", ini_local) \
+                    or paso_por(fila["historial_estados"], CAT_VERIFYING, ini_local):
                 try:
-                    fila["ultimo_comentario"], fila["fecha_ultimo_comentario"] = \
-                        _ultimo_comentario_antes(client, key, en_fin["complete"])
+                    comentarios = client.comments(key)
+                    hasta = pd.Timestamp(_local(en_fin["complete"]))
+                    fila["ultimo_comentario"], fila["fecha_ultimo_comentario"] = ultimo_comentario(comentarios, hasta)
+                    fila["comentarios_sprint"] = comentarios_sprint(comentarios, ini_local, hasta)
                 except Exception as e:
                     log(f"  warning: could not read the comments of {key}: {e}")
             filas_fin.append(fila)

@@ -28,7 +28,7 @@ import numpy as np
 import pandas as pd
 
 from .config import normaliza_sprint, uses_components
-from .snapshots import CAT_DONE, CAT_RFA, CAT_VERIFYING, categoria_en, opciones_sprint, tramo_en
+from .snapshots import CAT_DONE, CAT_RFA, CAT_VERIFYING, categoria_en, lee_comentarios, opciones_sprint, tramo_en
 
 VARIABLES = ["committed", "delivered", "engineering_done", "carry_over", "carry_over_committed",
              "added", "added_delivered", "removed", "blocked", "blocked_start", "verifying", "verifying_start", "total_end", "carry_in"]
@@ -224,9 +224,11 @@ def por_dia_bloqueo_verifying(d: pd.DataFrame) -> dict:
     n = len(habiles)
     momentos = [t_fin if i == n - 1 else min(f + pd.Timedelta(hours=23, minutes=59, seconds=59), t_fin)
                 for i, f in enumerate(habiles)]
-    out = {"dias": [f"Day {i}" for i in range(1, n + 1)], "fechas": [f.strftime("%a %d %b") for f in habiles]}
+    out = {"dias": [f"Day {i}" for i in range(1, n + 1)], "fechas": [f.strftime("%a %d %b") for f in habiles],
+           "momentos": momentos, "inicio": habiles[0]}
     dentro = d[d["en_cierre"]]
-    entro = pd.to_datetime(dentro["entro_sprint"].replace("", None), errors="coerce")         if "entro_sprint" in dentro else pd.Series(pd.NaT, index=dentro.index)
+    entro = pd.to_datetime(dentro["entro_sprint"].replace("", None), errors="coerce") \
+        if "entro_sprint" in dentro else pd.Series(pd.NaT, index=dentro.index)
     for clave, (col, valor) in POR_DIA.items():
         lineas = dentro[col].fillna("").astype(str) if col in dentro else pd.Series("", index=dentro.index)
         if not (lineas != "").any():
@@ -246,7 +248,29 @@ def por_dia_bloqueo_verifying(d: pd.DataFrame) -> dict:
             df[c] = pd.to_numeric(df[c], errors="coerce").astype("Int64")
         primero = df[out["dias"]].notna().values.argmax(axis=1) if len(df) else []
         out[clave] = df.assign(_p=primero).sort_values(["_p", "Ticket"]).drop(columns="_p").reset_index(drop=True)
+    # comments of the sprint of those tickets (last comment of each day)
+    col = dentro["comentarios_sprint"].fillna("").astype(str) if "comentarios_sprint" in dentro \
+        else pd.Series("", index=dentro.index)
+    out["con_comentarios"] = bool((col != "").any())
+    out["comentarios"] = {dentro.at[idx, "key"]: lee_comentarios(col[idx]) for idx in dentro.index[col != ""]}
     return out
+
+
+def comentario_del_dia(pdia: dict, ticket: str, i: int) -> dict | None:
+    """Last comment of a ticket at the end of sprint day i (0-based; the last day: at the snapshot), from the
+    day-by-day data: {"t", "autor", "texto", "nuevo" (written that day), "n_dia" (comments written that day)}.
+    None if it had no comment yet."""
+    lista, momentos = (pdia.get("comentarios") or {}).get(ticket) or [], pdia.get("momentos") or []
+    if not lista or i >= len(momentos):
+        return None
+    hasta = momentos[i]
+    desde = momentos[i - 1] if i else pdia["inicio"]  # day 1: from the start of that day
+    previos = [c for c in lista if c[0] <= hasta]
+    if not previos:
+        return None
+    t, autor, texto = previos[-1]
+    return {"t": t, "autor": autor, "texto": texto, "nuevo": t > desde,
+            "n_dia": sum(1 for c in previos if c[0] > desde)}
 
 
 def resumen_por_dia(pdia: dict, clave: str) -> dict | None:
@@ -416,7 +440,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
             "componente", "num_sprints", "bloqueado", "bloqueado_desde", "dias_bloqueado",
             "verificando_desde", "dias_verificando", "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority",
             "entro_sprint", "salio_sprint", "sprint_inicio", "entro_rfa", "rfa_a_done", "historial_estados",
-            "historial_bloqueo"]
+            "historial_bloqueo", "comentarios_sprint"]
     s = s[[c for c in cols if c in s.columns]].add_suffix("_ini").rename(columns={"key_ini": "key"})
     e = e[[c for c in cols if c in e.columns]].add_suffix("_fin").rename(columns={"key_fin": "key"})
     d = s.merge(e, on="key", how="outer", indicator=True)
@@ -476,7 +500,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     salio = salio_fin.where(salio_fin != "", texto("salio_sprint_ini"))
     d["salio_sprint"] = salio.where(~d["en_cierre"] | dentro, "")
     # transitions (Jira history): from the close snapshot if the ticket is there, else from the start one
-    for c in ("entro_rfa", "rfa_a_done", "historial_estados", "historial_bloqueo"):
+    for c in ("entro_rfa", "rfa_a_done", "historial_estados", "historial_bloqueo", "comentarios_sprint"):
         d[c] = texto(f"{c}_fin").where(d["en_cierre"], texto(f"{c}_ini"))
     d.attrs["t0"], d.attrs["t_fin"] = t0, t_fin  # sprint start / close moment, for the transitions chart
 

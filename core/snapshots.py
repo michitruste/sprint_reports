@@ -1,6 +1,7 @@
 """Jira extraction -> flat table -> snapshot CSV (start / close / mid-sprint)."""
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from datetime import datetime
@@ -40,6 +41,9 @@ COLUMNAS = [
     "historial_estados",
     # blocked or not over time (status category Blocked, Flagged, blocking labels): "|No; YYYY-MM-DD HH:MM:SS|Yes; ..."
     "historial_bloqueo",
+    # comments written during the sprint (+ the last one before it) of the tickets blocked or in verifying at some
+    # point: JSON [{"t": "YYYY-MM-DD HH:MM:SS" local, "a": author, "x": text}], oldest first
+    "comentarios_sprint",
 ]
 
 
@@ -188,7 +192,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
             "resolutiondate": (fl.get("resolutiondate") or "")[:19],
             "parent": (fl.get("parent") or {}).get("key", ""),
             "entro_sprint": "", "salio_sprint": "", "sprint_inicio": "", "entro_rfa": "", "rfa_a_done": "", "historial_estados": "",
-            "historial_bloqueo": "",
+            "historial_bloqueo": "", "comentarios_sprint": "",
         })
     df = pd.DataFrame(rows, columns=[c for c in COLUMNAS if c not in ("sprint", "snapshot_tipo", "snapshot_ts")])
     return df
@@ -324,6 +328,67 @@ def tramo_en(linea: str, momento: pd.Timestamp) -> tuple[str, pd.Timestamp | Non
     return actual, desde
 
 
+def paso_por(linea: str, valor: str, desde: pd.Timestamp | None) -> bool:
+    """The timeline had `valor` at some moment from `desde` (local, naive) on; any moment if desde is None."""
+    actual = ""
+    for parte in str(linea or "").split(";"):
+        if "|" not in parte:
+            continue
+        t, c = parte.strip().split("|", 1)
+        if desde is not None and t and pd.Timestamp(t) > desde and actual == valor:
+            return True  # it had it at `desde`
+        actual = c
+        if c == valor and (desde is None or (t and pd.Timestamp(t) >= desde)):
+            return True
+    return actual == valor
+
+
+def texto_comentario(body) -> str:
+    """Comment body (text or Atlassian Document Format) on a single line, at most 500 characters."""
+    texto = " ".join((body if isinstance(body, str) else _adf_text(body)).split())
+    return texto[:497] + "..." if len(texto) > 500 else texto
+
+
+def _comentario_local(c: dict) -> pd.Timestamp | None:
+    t = pd.to_datetime(c.get("created"), utc=True, errors="coerce")
+    return None if pd.isna(t) else pd.Timestamp(t.to_pydatetime().astimezone().replace(tzinfo=None))
+
+
+def ultimo_comentario(comentarios: list[dict], hasta: pd.Timestamp | None = None) -> tuple[str, str]:
+    """("Author: text", local "YYYY-MM-DD HH:MM:SS") of the latest comment up to `hasta` (local); ("", "")."""
+    validos = [(t, c) for c in comentarios or [] if (t := _comentario_local(c)) is not None
+               and (hasta is None or t <= hasta)]
+    if not validos:
+        return "", ""
+    t, c = max(validos, key=lambda x: x[0])
+    autor, texto = (c.get("author") or {}).get("displayName", ""), texto_comentario(c.get("body", ""))
+    return (f"{autor}: {texto}" if autor else texto), t.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def comentarios_sprint(comentarios: list[dict], desde: pd.Timestamp | None,
+                       hasta: pd.Timestamp | None = None) -> str:
+    """JSON of the comments written from `desde` up to `hasta` (local, naive) plus the last one before
+    `desde`, oldest first: [{"t", "a", "x"}]. Without `desde`, the last 30. "" if there are none."""
+    lista = sorted(((t, c) for c in comentarios or [] if (t := _comentario_local(c)) is not None
+                    and (hasta is None or t <= hasta)), key=lambda x: x[0])
+    if desde is None:
+        lista = lista[-30:]
+    else:
+        antes = [x for x in lista if x[0] < desde]
+        lista = antes[-1:] + [x for x in lista if x[0] >= desde]
+    out = [{"t": t.strftime("%Y-%m-%d %H:%M:%S"), "a": (c.get("author") or {}).get("displayName", ""),
+            "x": texto_comentario(c.get("body", ""))} for t, c in lista]
+    return json.dumps(out, ensure_ascii=False) if out else ""
+
+
+def lee_comentarios(txt: str) -> list[tuple[pd.Timestamp, str, str]]:
+    """comentarios_sprint column -> [(local time, author, text)], oldest first; [] if empty or unreadable."""
+    try:
+        return [(pd.Timestamp(c["t"]), c.get("a", ""), c.get("x", "")) for c in json.loads(txt or "[]")]
+    except (ValueError, TypeError, KeyError):
+        return []
+
+
 def categoria_en(linea: str, momento: pd.Timestamp) -> str:
     """Category of a `linea_estados` timeline at a (local, naive) moment; "" if unknown."""
     actual = ""
@@ -442,31 +507,33 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
     if tipo == "cierre" and ctx:
         df = pd.concat([df, _salidas(cfg, client, ctx, df, sprint, log)], ignore_index=True)
 
-    # blocked-since / verifying-since dates from the changelog + last comment (those tickets only)
+    # blocked-since / verifying-since dates from the changelog (tickets blocked / in verifying now) + comments:
+    # the last one, and those written during the sprint (also of the tickets blocked / in verifying earlier in
+    # the sprint, for the day-by-day view of pages 4 and 5)
     verificando = df["categoria"] == CAT_VERIFYING
-    for idx in df.index[df["bloqueado"] | verificando]:
+    inicio = pd.to_datetime(next((x for x in df["sprint_inicio"] if x), None), errors="coerce")
+    inicio = None if pd.isna(inicio) else inicio
+    pasaron = df["historial_bloqueo"].fillna("").map(lambda l: paso_por(l, "Yes", inicio)) \
+        | df["historial_estados"].fillna("").map(lambda l: paso_por(l, CAT_VERIFYING, inicio))
+    for idx in df.index[df["bloqueado"] | verificando | pasaron]:
         key = df.at[idx, "key"]
+        if df.at[idx, "bloqueado"] or verificando[idx]:
+            try:
+                hist = historiales[key] if key in historiales else client.changelog(key)
+            except Exception as e:  # one changelog must not stop everything
+                log(f"  warning: could not read the changelog of {key}: {e}")
+                hist = []
+            if df.at[idx, "bloqueado"]:
+                df.at[idx, "bloqueado_desde"] = _blocked_since(hist, cfg) or df.at[idx, "updated"]
+            if verificando[idx]:
+                df.at[idx, "verificando_desde"] = _category_since(hist, cfg, CAT_VERIFYING) or df.at[idx, "updated"]
         try:
-            hist = historiales[key] if key in historiales else client.changelog(key)
-        except Exception as e:  # one changelog must not stop everything
-            log(f"  warning: could not read the changelog of {key}: {e}")
-            hist = []
-        if df.at[idx, "bloqueado"]:
-            df.at[idx, "bloqueado_desde"] = _blocked_since(hist, cfg) or df.at[idx, "updated"]
-        if verificando[idx]:
-            df.at[idx, "verificando_desde"] = _category_since(hist, cfg, CAT_VERIFYING) or df.at[idx, "updated"]
-        try:
-            com = client.last_comment(key)
+            comentarios = client.comments(key)
         except Exception as e:
             log(f"  warning: could not read the comments of {key}: {e}")
-            com = None
-        if com:
-            texto = com["body"] if isinstance(com["body"], str) else _adf_text(com["body"])
-            texto = " ".join(texto.split())  # single line for the table / CSV
-            if len(texto) > 500:
-                texto = texto[:497] + "..."
-            df.at[idx, "ultimo_comentario"] = f"{com['author']}: {texto}" if com["author"] else texto
-            df.at[idx, "fecha_ultimo_comentario"] = str(com["created"])[:19].replace("T", " ")
+            continue
+        df.at[idx, "ultimo_comentario"], df.at[idx, "fecha_ultimo_comentario"] = ultimo_comentario(comentarios)
+        df.at[idx, "comentarios_sprint"] = comentarios_sprint(comentarios, inicio)
     df = add_days(df, ts)
 
     path = save_snapshot(df, cfg, sprint, tipo, ts)
@@ -579,7 +646,7 @@ def load_snapshot(path: str | Path) -> pd.DataFrame:
     df = df.drop(columns=["story_points"], errors="ignore")
     df["num_sprints"] = pd.to_numeric(df["num_sprints"], errors="coerce").fillna(0).astype(int)
     for c in ("verificando_desde", "dias_verificando", "entro_sprint", "salio_sprint", "sprint_inicio",
-              "entro_rfa", "rfa_a_done", "historial_estados", "historial_bloqueo"):  # columns older snapshots lack
+              "entro_rfa", "rfa_a_done", "historial_estados", "historial_bloqueo", "comentarios_sprint"):  # columns older snapshots lack
         if c not in df:
             df[c] = ""
     for c in ("dias_bloqueado", "dias_verificando"):

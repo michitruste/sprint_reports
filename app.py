@@ -21,7 +21,7 @@ from core.config import (build_jql, create_team, data_root, default_team, delete
 from core.export import export_powerbi, to_excel, to_html
 from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones, lecturas_transiciones, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history,
-                          resumen_por_dia)
+                          comentario_del_dia, resumen_por_dia)
 from core.reconstruct import (MODOS_GRUPO, armar_jql_reconstruccion, catalogo_sprints, jql_filtro, reconstruir,
                               sprints_del_grupo, sprints_reconstruibles)
 from core.snapshots import (extract, client_from_env, list_snapshots, load_notes, load_snapshot,
@@ -782,14 +782,37 @@ def por_dia_seccion(rep: dict, clave: str, sin_cierre: bool):
             desde.append(f"{dias[j]} · {fechas[j]}" + (" or before" if j == 0 and df.at[idx, dias[0]] > 0 else ""))
         tabla = df.loc[hoy, ["Ticket", "Summary"]].assign(**{col_dias: df.loc[hoy, dias[i]].astype(int).values,
                                                              "Since": desde})
-        dataframe_jira(tabla.sort_values(col_dias, ascending=False),
-                       config={col_dias: st.column_config.NumberColumn(format="%d d")},
+        cc = {col_dias: st.column_config.NumberColumn(format="%d d")}
+        if pdia.get("con_comentarios"):
+            # last comment of each ticket as of that day (author: text), and whether it was written that day
+            com = [comentario_del_dia(pdia, t, i) for t in tabla["Ticket"]]
+            tabla["Last comment"] = [f"{c['autor']}: {c['texto']}" if c and c["autor"] else c["texto"] if c else ""
+                                     for c in com]
+            tabla["Comment date"] = [c["t"].strftime("%a %d %b %H:%M") if c else "" for c in com]
+            tabla["New that day"] = [("Yes" if c["n_dia"] == 1 else f"Yes ({c['n_dia']})") if c and c["nuevo"] else ""
+                                     for c in com]
+            cc["Last comment"] = st.column_config.TextColumn(width="large",
+                                                             help="Latest comment of the ticket up to the end of that day.")
+            cc["New that day"] = st.column_config.TextColumn(help="A comment was written that day (how many).")
+            nuevos = sum(1 for c in com if c and c["nuevo"])
+            st.caption(f"**{nuevos}** of these {len(com)} tickets got a comment that day."
+                       + (f" {sum(1 for c in com if not c)} have no comment yet." if any(c is None for c in com) else ""))
+        dataframe_jira(tabla.sort_values(col_dias, ascending=False), config=cc,
                        hide_index=True, use_container_width=True)
+    if not pdia.get("con_comentarios"):
+        st.caption("The last comment of each day comes from snapshots taken from now on or sprints rebuilt again.")
     with st.expander(f"All days: tickets {estado} by day (ticket × day)"):
-        st.caption(f"Each cell: {col_dias.lower()} at the end of that day; empty = not {estado}.")
+        st.caption(f"Each cell: {col_dias.lower()} at the end of that day; empty = not {estado}."
+                   + (" **Bold, underlined** = a comment was written that day." if pdia.get("con_comentarios") else ""))
         grid, cc = con_links(df.rename(columns=dict(zip(dias, etiquetas))))
-        st.dataframe(grid.style.map(lambda v: "" if pd.isna(v) else f"background-color: {color}38",
-                                    subset=etiquetas),
+        nuevo = pd.DataFrame("", index=df.index, columns=grid.columns)
+        for idx in df.index:
+            for k, e in enumerate(etiquetas):
+                c = comentario_del_dia(pdia, df.at[idx, "Ticket"], k) if pd.notna(df.at[idx, dias[k]]) else None
+                if c and c["nuevo"]:
+                    nuevo.at[idx, e] = "font-weight: 700; text-decoration: underline"
+        st.dataframe(grid.style.map(lambda v: "" if pd.isna(v) else f"background-color: {color}38", subset=etiquetas)
+                     .apply(lambda _: nuevo, axis=None),
                      hide_index=True, use_container_width=True, column_config=cc)
 
 

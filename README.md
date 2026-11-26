@@ -269,6 +269,11 @@ Add or edit them in Settings → Metrics & formulas.
   `historial_bloqueo` (status Blocked, Flagged or a blocking label) for Blockers. They are saved by snapshots taken
   with `carry_in_con_historial: true` and by rebuilt sprints; older snapshots show a note instead.
 - Only tickets in the sprint at close, from the moment they entered it.
+- **Last comment of each day**: the day table in the app adds the latest comment of each ticket up to that day and
+  whether one was written that day; the HTML grid marks those days with a dot (hover a cell for the comment) and lists
+  the comments written during the sprint. They come from the column `comentarios_sprint` (comments of the sprint, plus
+  the last one before it, of the tickets blocked or in verifying at some point), saved by snapshots taken from now on
+  and by rebuilt sprints. Edited comments show their current text; deleted ones are gone.
 
 ## Structure
 ```
