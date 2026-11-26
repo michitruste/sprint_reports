@@ -338,6 +338,15 @@ def _table(df: pd.DataFrame, pct_cols=(), num_cols=()) -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(body)}</tbody></table>"
 
 
+def _scroll_table(df: pd.DataFrame, vacio: str, style: str = "", ok: bool = True) -> str:
+    """Scrollable table, or a short message when there are no rows (instead of an empty box with 'No data').
+    ok=True marks the message as good news (check mark); False is a neutral note."""
+    st = f" style='{style}'" if style else ""
+    if df is None or df.empty:
+        return f"<p class='empty{' ok' if ok else ''}'{st}>{html.escape(vacio)}</p>"
+    return f"<div class='scroll'{st}>{_table(df)}</div>"
+
+
 def _bars(rows: list[tuple[str, list[float]]], series: list[str], unit="tickets") -> str:
     """Grouped horizontal bars in HTML/CSS (no libraries)."""
     mx = max([v for _, vals in rows for v in vals] + [1])
@@ -529,6 +538,8 @@ table{{border-collapse:collapse;width:100%;font-size:13px;background:var(--card)
 th,td{{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}}
 th{{font-weight:600;color:var(--ink2);position:sticky;top:0;background:var(--card)}}td.n{{text-align:right;font-variant-numeric:tabular-nums}}
 .scroll{{max-height:520px;overflow:auto;border:1px solid var(--line);border-radius:8px}}
+.empty{{margin:0;padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink2)}}
+.empty.ok::before{{content:"✔ ";color:var(--ok)}}
 .grid2{{display:grid;grid-template-columns:1fr 1fr;gap:20px}}@media(max-width:800px){{.grid2{{grid-template-columns:1fr}}}}
 .grid3{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px}}
 .bars .row{{display:grid;grid-template-columns:150px 1fr;gap:10px;align-items:center;margin:6px 0}}
@@ -571,20 +582,21 @@ Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
 {comp_html}
 <h2>{num['bl']} · Blockers dashboard ({len(rep['blockers'])})</h2>
 {bl_kpis}
-<div class="scroll">{_table(rep['blockers'])}</div>
+{_scroll_table(bl, "No blockers in this snapshot")}
 {dias_bars(bl, "Days blocked")}
 
 <h2>{num['vf']} · Verifying ({len(rep['verifying'])})</h2>
 {vf_kpis}
-<div class="scroll">{_table(rep['verifying'])}</div>
+{_scroll_table(vf, "No tickets in verifying in this snapshot")}
 {dias_bars(vf, "Days in verifying")}
 
 <h2>{html.escape(co_titulo)}</h2>
 {co_kpis}
 <div class="grid3"><div><h3 class="muted" style="font-size:14px">By reason</h3>{co_bars}</div>
 {co_comp_html}{co_age_html}</div>
-<div class="scroll" style="margin-top:12px">{_table(co)}</div>
+{_scroll_table(co, "No carry over: every ticket was delivered" if not sin else
+                "Carry over is calculated at sprint close", "margin-top:12px", ok=not sin)}
 <h3 class="muted" style="font-size:14px;margin-top:18px">Carry over brought in from previous sprints ({len(rep['carry_in'])} tickets)</h3>
 {ci_kpis}
-<div class="scroll">{_table(rep['carry_in'])}</div>
+{_scroll_table(ci, "No committed ticket comes from a previous sprint")}
 </div></body></html>"""
