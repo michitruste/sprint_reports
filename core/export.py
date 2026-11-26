@@ -471,6 +471,13 @@ def to_html(rep: dict, cfg: dict) -> str:
     vf_kpis = kpis_row([kpi("Tickets in verifying", str(len(vf))),
                         kpi("In verifying at start", str(s["verifying_start"])),
                         kpi("Average days in verifying", vf_prom), kpi("Max days in verifying", vf_max)])
+    def dias_bars(df, col):  # days per ticket, like the app chart under the table
+        if not len(df) or col not in df:
+            return ""
+        d = pd.to_numeric(df[col], errors="coerce").fillna(0)
+        return ("<div style='margin-top:12px'>" + _bars([(k, [float(v)]) for k, v in zip(df["Ticket"], d)],
+                                                        [col], unit="days") + "</div>")
+
     pct_comp = lambda v: format_value(v / s["committed"], "pct") if s["committed"] else "—"
     co_kpis = "" if sin else kpis_row([
         kpi("Tickets in carry over", str(len(co))),
@@ -565,10 +572,12 @@ Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
 <h2>{num['bl']} · Blockers dashboard ({len(rep['blockers'])})</h2>
 {bl_kpis}
 <div class="scroll">{_table(rep['blockers'])}</div>
+{dias_bars(bl, "Days blocked")}
 
 <h2>{num['vf']} · Verifying ({len(rep['verifying'])})</h2>
 {vf_kpis}
 <div class="scroll">{_table(rep['verifying'])}</div>
+{dias_bars(vf, "Days in verifying")}
 
 <h2>{html.escape(co_titulo)}</h2>
 {co_kpis}
