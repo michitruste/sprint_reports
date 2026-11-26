@@ -5,10 +5,11 @@ import html
 import io
 import re
 from datetime import datetime
+from urllib.parse import quote
 
 import pandas as pd
 
-from .config import data_dir, data_root, list_teams, load_raw_config, normaliza_sprint
+from .config import data_dir, data_root, list_teams, load_env, load_raw_config, normaliza_sprint
 from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones, lecturas_transiciones,
                       SEGMENTOS, build_report, detail_table, format_value, history, resumen_por_dia)
 from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, opciones_sprint
@@ -317,7 +318,15 @@ def _transiciones_html(rep: dict) -> str:
     return out
 
 
-def _table(df: pd.DataFrame, pct_cols=(), num_cols=()) -> str:
+def _ticket(key, base: str = "") -> str:
+    """Ticket key as a link to its Jira page (base = JIRA_URL); plain text without base."""
+    k = html.escape(str(key))
+    if not base or not str(key).strip():
+        return k
+    return f"<a class='jira' href='{html.escape(base)}/browse/{quote(str(key))}' target='_blank' rel='noopener'>{k}</a>"
+
+
+def _table(df: pd.DataFrame, pct_cols=(), num_cols=(), base: str = "") -> str:
     if df is None or df.empty:
         return "<p class='muted'>No data.</p>"
     head = "".join(f"<th>{html.escape(str(c))}</th>" for c in df.columns)
@@ -333,12 +342,12 @@ def _table(df: pd.DataFrame, pct_cols=(), num_cols=()) -> str:
             else:
                 t = "" if (v is None or (not isinstance(v, str) and pd.isna(v))) else str(v)
             cls = " class='n'" if c in pct_cols or c in num_cols or isinstance(v, (int, float)) else ""
-            tds.append(f"<td{cls}>{html.escape(t)}</td>")
+            tds.append(f"<td{cls}>{_ticket(t, base) if c == 'Ticket' else html.escape(t)}</td>")
         body.append("<tr>" + "".join(tds) + "</tr>")
     return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(body)}</tbody></table>"
 
 
-def _matriz_por_dia(rep: dict, clave: str) -> str:
+def _matriz_por_dia(rep: dict, clave: str, base: str = "") -> str:
     """Pages 4 and 5: ticket × working-day grid; a colored cell = blocked / in verifying at the end of that day,
     with the days it had been in that state. Prints well (unlike a slider)."""
     estado, color = {"blocked": ("blocked", SERIES[7]), "verifying": ("in verifying", SERIES[0])}[clave]
@@ -372,7 +381,7 @@ def _matriz_por_dia(rep: dict, clave: str) -> str:
             "<td></td>" if pd.isna(r[d]) else
             f"<td class='on' style='background:{color}38' title='{html.escape(str(r['Ticket']))} · {html.escape(d)}: "
             f"{int(r[d])} d'>{int(r[d])}</td>" for d in dias)
-        filas.append(f"<tr><th class='tk' title='{html.escape(str(r['Summary']))}'>{html.escape(str(r['Ticket']))}"
+        filas.append(f"<tr><th class='tk' title='{html.escape(str(r['Summary']))}'>{_ticket(r['Ticket'], base)}"
                      f"</th>{celdas}</tr>")
     total = "".join(f"<td><b>{int(df[d].notna().sum())}</b></td>" for d in dias)
     return (h3 + resumen + f"<div class='scroll'><table class='mx'><thead><tr><th></th>{head}</tr></thead><tbody>"
@@ -382,17 +391,18 @@ def _matriz_por_dia(rep: dict, clave: str) -> str:
             + html.escape(estado) + " · hover a ticket for its summary</span></div>")
 
 
-def _scroll_table(df: pd.DataFrame, vacio: str, style: str = "", ok: bool = True) -> str:
+def _scroll_table(df: pd.DataFrame, vacio: str, style: str = "", ok: bool = True, base: str = "") -> str:
     """Scrollable table, or a short message when there are no rows (instead of an empty box with 'No data').
     ok=True marks the message as good news (check mark); False is a neutral note."""
     st = f" style='{style}'" if style else ""
     if df is None or df.empty:
         return f"<p class='empty{' ok' if ok else ''}'{st}>{html.escape(vacio)}</p>"
-    return f"<div class='scroll'{st}>{_table(df)}</div>"
+    return f"<div class='scroll'{st}>{_table(df, base=base)}</div>"
 
 
-def _bars(rows: list[tuple[str, list[float]]], series: list[str], unit="tickets") -> str:
-    """Grouped horizontal bars in HTML/CSS (no libraries)."""
+def _bars(rows: list[tuple[str, list[float]]], series: list[str], unit="tickets", base: str = "") -> str:
+    """Grouped horizontal bars in HTML/CSS (no libraries). base = JIRA_URL: the labels are ticket keys,
+    linked to Jira."""
     mx = max([v for _, vals in rows for v in vals] + [1])
     legend = "".join(f"<span><i style='background:{SERIES[i]}'></i>{html.escape(s)}</span>"
                      for i, s in enumerate(series)) if len(series) > 1 else ""
@@ -402,7 +412,8 @@ def _bars(rows: list[tuple[str, list[float]]], series: list[str], unit="tickets"
             f"<div class='bar' title='{html.escape(label)} · {html.escape(series[i])}: {v:g} {unit}'>"
             f"<div class='fill' style='width:{v / mx * 100:.1f}%;background:{SERIES[i]}'></div>"
             f"<span>{v:g}</span></div>" for i, v in enumerate(vals))
-        out.append(f"<div class='row'><div class='lbl'>{html.escape(str(label))}</div><div>{bars}</div></div>")
+        etiqueta = _ticket(label, base) if base else html.escape(str(label))
+        out.append(f"<div class='row'><div class='lbl'>{etiqueta}</div><div>{bars}</div></div>")
     return "<div class='bars'>" + "".join(out) + "</div>"
 
 
@@ -447,7 +458,10 @@ def _stack(comp: pd.DataFrame, corchetes: bool = True, s: dict | None = None, me
     return "".join(filas) + f"<div class='legend'>{legend}</div>"
 
 
-def to_html(rep: dict, cfg: dict) -> str:
+def to_html(rep: dict, cfg: dict, jira_url: str | None = None) -> str:
+    """One-page HTML report. Ticket keys link to their Jira page (jira_url, by default JIRA_URL from .env;
+    "" = no links)."""
+    base = str(load_env().get("JIRA_URL", "") if jira_url is None else jira_url).strip().rstrip("/")
     s = rep["summary"]
     m = cfg.get("metricas", {})
     u = "tickets"
@@ -533,7 +547,7 @@ def to_html(rep: dict, cfg: dict) -> str:
             return ""
         d = pd.to_numeric(df[col], errors="coerce").fillna(0)
         return ("<div style='margin-top:12px'>" + _bars([(k, [float(v)]) for k, v in zip(df["Ticket"], d)],
-                                                        [col], unit="days") + "</div>")
+                                                        [col], unit="days", base=base) + "</div>")
 
     pct_comp = lambda v: format_value(v / s["committed"], "pct") if s["committed"] else "—"
     co_kpis = "" if sin else kpis_row([
@@ -572,8 +586,8 @@ def to_html(rep: dict, cfg: dict) -> str:
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(titulo)}</title>
 <style>
-:root{{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--line:#e4e3df;--ok:#008300;--bad:#c62f2e;--card:#fff}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--line:#3a3a37;--card:#232321}}}}
+:root{{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--line:#e4e3df;--ok:#008300;--bad:#c62f2e;--card:#fff;--link:#1f63b8}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--line:#3a3a37;--card:#232321;--link:#7fb2ef}}}}
 *{{box-sizing:border-box}}body{{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}}
 .wrap{{max-width:1150px;margin:0 auto;padding:28px 20px 60px}}
 h1{{font-size:24px;margin:0 0 4px}}h2{{font-size:18px;margin:36px 0 12px;padding-top:16px;border-top:1px solid var(--line)}}
@@ -591,6 +605,8 @@ th{{font-weight:600;color:var(--ink2);position:sticky;top:0;background:var(--car
 .mx th.tk{{text-align:left;white-space:nowrap;position:static}}.mx td.on{{font-variant-numeric:tabular-nums}}
 .mx tr.tot td,.mx tr.tot th{{border-top:2px solid var(--line)}}
 @media print{{.mx td.on{{-webkit-print-color-adjust:exact;print-color-adjust:exact}}}}
+a.jira{{color:var(--link);text-decoration:none}}a.jira:hover{{text-decoration:underline}}
+@media print{{a.jira{{color:inherit}}}}
 .empty.ok::before{{content:"✔ ";color:var(--ok)}}
 .grid2{{display:grid;grid-template-columns:1fr 1fr;gap:20px}}@media(max-width:800px){{.grid2{{grid-template-columns:1fr}}}}
 .grid3{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px}}
@@ -634,23 +650,23 @@ Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
 {comp_html}
 <h2>{num['bl']} · Blockers dashboard ({len(rep['blockers'])})</h2>
 {bl_kpis}
-{_scroll_table(bl, "No blockers in this snapshot")}
+{_scroll_table(bl, "No blockers in this snapshot", base=base)}
 {dias_bars(bl, "Days blocked")}
-{_matriz_por_dia(rep, "blocked")}
+{_matriz_por_dia(rep, "blocked", base)}
 
 <h2>{num['vf']} · Verifying ({len(rep['verifying'])})</h2>
 {vf_kpis}
-{_scroll_table(vf, "No tickets in verifying in this snapshot")}
+{_scroll_table(vf, "No tickets in verifying in this snapshot", base=base)}
 {dias_bars(vf, "Days in verifying")}
-{_matriz_por_dia(rep, "verifying")}
+{_matriz_por_dia(rep, "verifying", base)}
 
 <h2>{html.escape(co_titulo)}</h2>
 {co_kpis}
 <div class="grid3"><div><h3 class="muted" style="font-size:14px">By reason</h3>{co_bars}</div>
 {co_comp_html}{co_age_html}</div>
 {_scroll_table(co, "No carry over: every ticket was delivered" if not sin else
-                "Carry over is calculated at sprint close", "margin-top:12px", ok=not sin)}
+                "Carry over is calculated at sprint close", "margin-top:12px", ok=not sin, base=base)}
 <h3 class="muted" style="font-size:14px;margin-top:18px">Carry over brought in from previous sprints ({len(rep['carry_in'])} tickets)</h3>
 {ci_kpis}
-{_scroll_table(ci, "No committed ticket comes from a previous sprint")}
+{_scroll_table(ci, "No committed ticket comes from a previous sprint", base=base)}
 </div></body></html>"""

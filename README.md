@@ -256,6 +256,11 @@ Add or edit them in Settings → Metrics & formulas.
 - **Verifying since** comes from the changelog: the last time the status moved into that category from another one.
   Snapshots taken before this page existed show it empty.
 
+### Links to Jira
+- With `JIRA_URL` set (Settings → Jira connection), every ticket key in the app tables and in the HTML report links to
+  its Jira page (`JIRA_URL/browse/KEY`, opens in a new tab). Without it (e.g. demo), keys stay as plain text.
+  The HTML report carries that address inside its links. Chart labels stay as text.
+
 ### Day by day (Blockers and Verifying)
 - Under each table, **Day by day** shows which tickets were blocked / in verifying at the end of every working day
   of the sprint (the last day: at the snapshot), and for how many days. In the app a **day slider** changes the

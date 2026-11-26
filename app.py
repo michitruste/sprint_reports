@@ -179,6 +179,30 @@ def pct(v):
     return format_value(v, "pct")
 
 
+def con_links(df: pd.DataFrame, col: str = "Ticket", config: dict | None = None) -> tuple[pd.DataFrame, dict]:
+    """The ticket column as a link to its Jira page (JIRA_URL/browse/KEY; the cell shows only the key), plus
+    its column_config merged into `config`. Without JIRA_URL (e.g. demo) the table stays as it is."""
+    config = dict(config or {})
+    base = str(env.get("JIRA_URL") or "").strip().rstrip("/")
+    if not base or col not in df or df.empty:
+        return df, config
+    df = df.copy()
+    df[col] = base + "/browse/" + df[col].astype(str)
+    config[col] = st.column_config.LinkColumn(col, display_text=r".*/browse/(.*)$", help="Opens the ticket in Jira")
+    return df, config
+
+
+def dataframe_jira(df: pd.DataFrame, col: str = "Ticket", config: dict | None = None, **kw):
+    """st.dataframe with the ticket column linked to Jira (see con_links)."""
+    df, cc = con_links(df, col, config)
+    return st.dataframe(df, column_config=cc, **kw)
+
+
+def sin_link(serie: pd.Series) -> pd.Series:
+    """Back from a con_links column to the plain ticket key."""
+    return serie.astype(str).str.rsplit("/browse/", n=1).str[-1]
+
+
 def env_ok() -> bool:
     return bool(env.get("JIRA_URL") and env.get("JIRA_TOKEN"))
 
@@ -418,13 +442,14 @@ def pagina_reporte():
         else:
             st.caption("You can fill in **Reason, Owning team, ETA and Next action** right here and save. "
                        "They are stored in data/notas_blockers.csv (Jira is not modified).")
+            bl_v, cc = con_links(bl, config={"Days blocked": st.column_config.NumberColumn(format="%d d"),
+                                             "Last comment": st.column_config.TextColumn(width="large")})
             edit = st.data_editor(
-                bl, hide_index=True, use_container_width=True, key="blk_editor",
+                bl_v, hide_index=True, use_container_width=True, key="blk_editor",
                 disabled=[c for c in bl.columns if c not in ("Reason", "Owning team", "ETA", "Next action")],
-                column_config={"Days blocked": st.column_config.NumberColumn(format="%d d"),
-                               "Last comment": st.column_config.TextColumn(width="large")})
+                column_config=cc)
             if st.button("Save blocker notes", icon=":material/save:", type="primary"):
-                save_notes(cfg, edit.rename(columns={"Ticket": "key", "Reason": "razon_bloqueo",
+                save_notes(cfg, edit.assign(Ticket=sin_link(edit["Ticket"])).rename(columns={"Ticket": "key", "Reason": "razon_bloqueo",
                                                      "Owning team": "equipo_responsable",
                                                      "ETA": "eta", "Next action": "proxima_accion"}))
                 st.success("Notes saved", icon=":material/check:")
@@ -453,9 +478,9 @@ def pagina_reporte():
         else:
             st.caption("Tickets whose status is in the **Verifying** category (:material/settings: Settings → Statuses). "
                        "*Days in verifying* counts from the last time the ticket entered that category.")
-            st.dataframe(vf, hide_index=True, use_container_width=True,
-                         column_config={"Days in verifying": st.column_config.NumberColumn(format="%d d"),
-                                        "Last comment": st.column_config.TextColumn(width="large")})
+            dataframe_jira(vf, config={"Days in verifying": st.column_config.NumberColumn(format="%d d"),
+                                       "Last comment": st.column_config.TextColumn(width="large")},
+                           hide_index=True, use_container_width=True)
             bar_chart(list(vf["Ticket"]),
                       {"Days in verifying": [float(x) if pd.notna(x) else 0 for x in vf["Days in verifying"]]},
                       horizontal=True, height=max(220, 34 * len(vf)), unit=" days")
@@ -501,8 +526,7 @@ def pagina_reporte():
                             "24 h rule they count as Removed (not carry over) and as carried-in in the next sprint; "
                             "set it in Settings → Metrics & formulas to count them as carry over.")
         filtro = st.multiselect("Outcome", sorted(d["outcome"].unique()), default=sorted(d["outcome"].unique()))
-        st.dataframe(d[d["outcome"].isin(filtro)], hide_index=True, use_container_width=True,
-                     column_config={
+        dataframe_jira(d[d["outcome"].isin(filtro)], "ticket", {
                          "entered_sprint": st.column_config.TextColumn(
                              "entered_sprint", help="When the ticket entered the sprint (Jira history). Empty in "
                                                     "snapshots taken without the history."),
@@ -515,7 +539,7 @@ def pagina_reporte():
                          "left_sprint": st.column_config.TextColumn(
                              "left_sprint", help="When the ticket was taken out of the sprint before it was "
                                                  "completed (rebuilt sprints only)."),
-                     })
+                     }, hide_index=True, use_container_width=True)
 
 
 def _mostrar_dias(fig: go.Figure, tr: pd.DataFrame, ytitulo: str, height: int = 380, ultimos2: bool = False,
@@ -758,14 +782,15 @@ def por_dia_seccion(rep: dict, clave: str, sin_cierre: bool):
             desde.append(f"{dias[j]} · {fechas[j]}" + (" or before" if j == 0 and df.at[idx, dias[0]] > 0 else ""))
         tabla = df.loc[hoy, ["Ticket", "Summary"]].assign(**{col_dias: df.loc[hoy, dias[i]].astype(int).values,
                                                              "Since": desde})
-        st.dataframe(tabla.sort_values(col_dias, ascending=False), hide_index=True, use_container_width=True,
-                     column_config={col_dias: st.column_config.NumberColumn(format="%d d")})
+        dataframe_jira(tabla.sort_values(col_dias, ascending=False),
+                       config={col_dias: st.column_config.NumberColumn(format="%d d")},
+                       hide_index=True, use_container_width=True)
     with st.expander(f"All days: tickets {estado} by day (ticket × day)"):
         st.caption(f"Each cell: {col_dias.lower()} at the end of that day; empty = not {estado}.")
-        grid = df.rename(columns=dict(zip(dias, etiquetas)))
+        grid, cc = con_links(df.rename(columns=dict(zip(dias, etiquetas))))
         st.dataframe(grid.style.map(lambda v: "" if pd.isna(v) else f"background-color: {color}38",
                                     subset=etiquetas),
-                     hide_index=True, use_container_width=True)
+                     hide_index=True, use_container_width=True, column_config=cc)
 
 
 def componentes_tab(comp: pd.DataFrame, sin_cierre: bool):
@@ -807,9 +832,9 @@ def carry_in_tabla(ci: pd.DataFrame, s: dict):
     if ci.empty:
         st.success("No committed ticket comes from a previous sprint", icon=":material/check_circle:")
         return
-    st.dataframe(ci, hide_index=True, use_container_width=True,
-                 column_config={"Summary": st.column_config.TextColumn(width="large"),
-                                "Previous sprints": st.column_config.TextColumn(width="medium")})
+    dataframe_jira(ci, config={"Summary": st.column_config.TextColumn(width="large"),
+                               "Previous sprints": st.column_config.TextColumn(width="medium")},
+                   hide_index=True, use_container_width=True)
 
 
 def carry_over_tab(co: pd.DataFrame, s: dict, intermedio: bool):
@@ -840,7 +865,7 @@ def carry_over_tab(co: pd.DataFrame, s: dict, intermedio: bool):
         st.markdown("**Age (# sprints)**")
         x = co.groupby("Sprints carried")["Ticket"].count()
         bar_chart([f"{i} sprint(s)" for i in x.index], {"tickets": list(x.values)}, height=260)
-    st.dataframe(co, hide_index=True, use_container_width=True)
+    dataframe_jira(co, hide_index=True, use_container_width=True)
 
 
 def carry_over_por_sprint_chart(h: pd.DataFrame):
