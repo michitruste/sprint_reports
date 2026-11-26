@@ -249,6 +249,27 @@ def por_dia_bloqueo_verifying(d: pd.DataFrame) -> dict:
     return out
 
 
+def resumen_por_dia(pdia: dict, clave: str) -> dict | None:
+    """Whole-sprint summary of the day-by-day view (same cards in the app and the HTML report):
+    tickets that were in that state on some day, the most at once (and the day), the longest stretch (days,
+    ticket, day) and the average of each ticket's longest stretch. None without data."""
+    df = (pdia or {}).get(clave)
+    if df is None or df.empty:
+        return None
+    dias, fechas = pdia["dias"], pdia["fechas"]
+    vals = df[dias].astype("float")
+    conteo = vals.notna().sum()
+    j = int(conteo.values.argmax())  # first day with the most
+    por_ticket = vals.max(axis=1)
+    fila = int(por_ticket.values.argmax())
+    dia_max = int(vals.iloc[fila].values.argmax()) if pd.notna(por_ticket.iloc[fila]) else None
+    return {"tickets": int(len(df)), "a_la_vez": int(conteo.iloc[j]), "dia_a_la_vez": f"{dias[j]} · {fechas[j]}",
+            "max_dias": int(por_ticket.iloc[fila]) if pd.notna(por_ticket.iloc[fila]) else None,
+            "ticket_max": str(df["Ticket"].iloc[fila]),
+            "dia_max": f"{dias[dia_max]} · {fechas[dia_max]}" if dia_max is not None else "",
+            "promedio_max": round(float(por_ticket.mean()), 1)}
+
+
 def transiciones_por_dia(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     """Tickets in the sprint at close, counted by the sprint day on which they moved (last time) into
     Ready for Acceptance and from Ready for Acceptance to Done. Only working days (Mon-Fri): Day 1 = the

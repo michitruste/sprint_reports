@@ -10,7 +10,7 @@ import pandas as pd
 
 from .config import data_dir, data_root, list_teams, load_raw_config, normaliza_sprint
 from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones, lecturas_transiciones,
-                      SEGMENTOS, build_report, detail_table, format_value, history)
+                      SEGMENTOS, build_report, detail_table, format_value, history, resumen_por_dia)
 from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, opciones_sprint
 
 # Raw snapshot columns (internal names) -> English names for Power BI
@@ -354,6 +354,17 @@ def _matriz_por_dia(rep: dict, clave: str) -> str:
     if df.empty:
         return h3 + f"<p class='empty ok'>No ticket was {estado} on any day of the sprint</p>"
     dias, fechas = pdia["dias"], pdia["fechas"]
+    r = resumen_por_dia(pdia, clave)
+    col_dias = "days blocked" if clave == "blocked" else "days in verifying"
+    tile = lambda k, v, sub="": (f"<div class='kpi'><div class='k'>{html.escape(k)}</div><div class='v'>"
+                                 f"{html.escape(str(v))}</div><div class='s'>{html.escape(sub)}</div></div>")
+    resumen = ("<div class='kpis'>"
+               + tile(f"{estado.capitalize()} at some point", f"{r['tickets']} tickets", "during the whole sprint")
+               + tile("Most at once", r["a_la_vez"], r["dia_a_la_vez"])
+               + tile(f"Longest {col_dias}", "—" if r["max_dias"] is None else f"{r['max_dias']} d",
+                      f"{r['ticket_max']} · {r['dia_max']}")
+               + tile(f"Average longest {col_dias}", f"{r['promedio_max']:g} d", "per ticket")
+               + "</div>")
     head = "".join(f"<th>{html.escape(d.replace('Day ', 'D'))}<br>{html.escape(f[:3])}</th>" for d, f in zip(dias, fechas))
     filas = []
     for _, r in df.iterrows():
@@ -364,7 +375,7 @@ def _matriz_por_dia(rep: dict, clave: str) -> str:
         filas.append(f"<tr><th class='tk' title='{html.escape(str(r['Summary']))}'>{html.escape(str(r['Ticket']))}"
                      f"</th>{celdas}</tr>")
     total = "".join(f"<td><b>{int(df[d].notna().sum())}</b></td>" for d in dias)
-    return (h3 + f"<div class='scroll'><table class='mx'><thead><tr><th></th>{head}</tr></thead><tbody>"
+    return (h3 + resumen + f"<div class='scroll'><table class='mx'><thead><tr><th></th>{head}</tr></thead><tbody>"
             + "".join(filas) + f"<tr class='tot'><th class='tk'>Total</th>{total}</tr></tbody></table></div>"
             + f"<div class='legend'><span><i style='background:{color}38'></i>{html.escape(estado.capitalize())} "
               "(number = days in that state, calendar days like the table) · empty = not "
@@ -507,12 +518,16 @@ def to_html(rep: dict, cfg: dict) -> str:
 
     bl, vf, ci = rep["blockers"], rep["verifying"], rep["carry_in"]
     bl_prom, bl_max = dias_kpis(bl, "Days blocked")
-    bl_kpis = kpis_row([kpi("Blocked tickets", str(len(bl))), kpi("Blocked at start", str(s["blocked_start"])),
-                        kpi("Average days blocked", bl_prom), kpi("Max days blocked", bl_max)])
+    momento = "at start" if sin else "to date" if s["cierre_tipo"] == "intermedio" else "at close"
+    solo = f"only tickets {{}} {momento}"
+    bl_kpis = kpis_row([kpi(f"Blocked {momento}", str(len(bl))), kpi("Blocked at start", str(s["blocked_start"])),
+                        kpi(f"Average days blocked {momento}", bl_prom, solo.format("blocked")),
+                        kpi(f"Max days blocked {momento}", bl_max, solo.format("blocked"))])
     vf_prom, vf_max = dias_kpis(vf, "Days in verifying")
-    vf_kpis = kpis_row([kpi("Tickets in verifying", str(len(vf))),
+    vf_kpis = kpis_row([kpi(f"In verifying {momento}", str(len(vf))),
                         kpi("In verifying at start", str(s["verifying_start"])),
-                        kpi("Average days in verifying", vf_prom), kpi("Max days in verifying", vf_max)])
+                        kpi(f"Average days in verifying {momento}", vf_prom, solo.format("in verifying")),
+                        kpi(f"Max days in verifying {momento}", vf_max, solo.format("in verifying"))])
     def dias_bars(df, col):  # days per ticket, like the app chart under the table
         if not len(df) or col not in df:
             return ""

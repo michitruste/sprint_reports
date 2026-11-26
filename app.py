@@ -20,7 +20,8 @@ from core.config import (build_jql, create_team, data_root, default_team, delete
                          PATRON_SPRINT_DEFAULT, JIRA_CAT, status_lookup)
 from core.export import export_powerbi, to_excel, to_html
 from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones, lecturas_transiciones, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
-                          SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history)
+                          SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history,
+                          resumen_por_dia)
 from core.reconstruct import (MODOS_GRUPO, armar_jql_reconstruccion, catalogo_sprints, jql_filtro, reconstruir,
                               sprints_del_grupo, sprints_reconstruibles)
 from core.snapshots import (extract, client_from_env, list_snapshots, load_notes, load_snapshot,
@@ -263,6 +264,7 @@ def pagina_reporte():
     m = cfg.get("metricas", {})
     sin_cierre = s["sin_cierre"]
     intermedio = not sin_cierre and s["cierre_tipo"] == "intermedio"
+    momento = "at start" if sin_cierre else "to date" if intermedio else "at close"  # pages 4-5: when the top cards are measured
     AL_CIERRE = "calculated at close"
 
     # ---- header + downloads
@@ -401,13 +403,16 @@ def pagina_reporte():
     with tabs["Blockers"]:
         bl = rep["blockers"]
         k = st.columns(4)
-        k[0].metric("Blocked tickets", len(bl),
-                    help="At close: Blocked status category, Flagged, or a blocking label (Settings → Statuses).")
+        k[0].metric(f"Blocked {momento}", len(bl),
+                    help=f"{momento.capitalize()}: Blocked status category, Flagged, or a blocking label (Settings → "
+                         "Statuses). Tickets blocked earlier in the sprint are in Day by day, below.")
         k[1].metric("Blocked at start", s["blocked_start"])
         dias = pd.to_numeric(bl["Days blocked"], errors="coerce") if len(bl) else pd.Series(dtype=float)
-        k[2].metric("Average days blocked", f"{dias.mean():.1f}" if dias.notna().any() else "—",
-                    help="Days since the ticket last became blocked (status, flag or label), from the Jira history.")
-        k[3].metric("Max days blocked", f"{dias.max():.0f}" if dias.notna().any() else "—")
+        k[2].metric(f"Average days blocked {momento}", f"{dias.mean():.1f}" if dias.notna().any() else "—",
+                    help=f"Only the tickets blocked {momento}: days since each one last became blocked (status, flag "
+                         "or label), from the Jira history. — = none blocked " + momento + ".")
+        k[3].metric(f"Max days blocked {momento}", f"{dias.max():.0f}" if dias.notna().any() else "—",
+                    help=f"Only the tickets blocked {momento}. The longest during the whole sprint is in Day by day.")
         if bl.empty:
             st.success("No blockers in this snapshot", icon=":material/check_circle:")
         else:
@@ -432,13 +437,17 @@ def pagina_reporte():
     with tabs["Verifying"]:
         vf = rep["verifying"]
         k = st.columns(4)
-        k[0].metric("Tickets in verifying", len(vf),
-                    help="At close: status in the Verifying category. Days are counted from when the ticket "
-                         "last entered it (Jira history).")
+        k[0].metric(f"In verifying {momento}", len(vf),
+                    help=f"{momento.capitalize()}: status in the Verifying category. Days are counted from when the "
+                         "ticket last entered it (Jira history). Tickets in verifying earlier in the sprint are in "
+                         "Day by day, below.")
         k[1].metric("In verifying at start", s["verifying_start"])
         dias = pd.to_numeric(vf["Days in verifying"], errors="coerce") if len(vf) else pd.Series(dtype=float)
-        k[2].metric("Average days in verifying", f"{dias.mean():.1f}" if dias.notna().any() else "—")
-        k[3].metric("Max days in verifying", f"{dias.max():.0f}" if dias.notna().any() else "—")
+        k[2].metric(f"Average days in verifying {momento}", f"{dias.mean():.1f}" if dias.notna().any() else "—",
+                    help=f"Only the tickets in verifying {momento}. — = none in verifying {momento}.")
+        k[3].metric(f"Max days in verifying {momento}", f"{dias.max():.0f}" if dias.notna().any() else "—",
+                    help=f"Only the tickets in verifying {momento}. The longest during the whole sprint is in Day by "
+                         "day.")
         if vf.empty:
             st.success("No tickets in verification in this snapshot", icon=":material/check_circle:")
         else:
@@ -697,6 +706,22 @@ def por_dia_seccion(rep: dict, clave: str, sin_cierre: bool):
         return
     dias, fechas = pdia["dias"], pdia["fechas"]
     etiquetas = [f"{d} · {f}" for d, f in zip(dias, fechas)]
+    # whole sprint (does not change with the slider)
+    r = resumen_por_dia(pdia, clave)
+    st.markdown("**Whole sprint**")
+    k = st.columns(4)
+    k[0].metric(f"{estado.capitalize()} at some point", f"{r['tickets']} tickets",
+                help=f"Tickets {estado} at the end of at least one working day of the sprint, even if they were "
+                     "no longer at close.")
+    k[1].metric("Most at once", r["a_la_vez"], r["dia_a_la_vez"], delta_color="off", delta_arrow="off",
+                help=f"The most tickets {estado} at the end of the same day.")
+    k[2].metric(f"Longest {col_dias.lower()}", "—" if r["max_dias"] is None else f"{r['max_dias']} d",
+                f"{r['ticket_max']} · {r['dia_max']}", delta_color="off", delta_arrow="off",
+                help=f"The most {col_dias.lower()} any ticket reached during the sprint (calendar days, counted from "
+                     "when it last entered that state, even before the sprint), and on which day.")
+    k[3].metric(f"Average longest {col_dias.lower()}", f"{r['promedio_max']:g} d",
+                help="Average, over those tickets, of the most days each one reached.")
+    st.markdown("**By day**")
     sel = st.select_slider("Day", etiquetas, value=etiquetas[-1], key=f"por_dia_{clave}",
                            help="Move it to see the tickets of each day.")
     i = etiquetas.index(sel)
@@ -715,12 +740,12 @@ def por_dia_seccion(rep: dict, clave: str, sin_cierre: bool):
     hoy = activos[dias[i]]
     antes = activos[dias[i - 1]] if i else (df[dias[0]] > 0).fillna(False)  # day 1: already in that state before it
     k = st.columns(4)
-    k[0].metric(f"Tickets {estado}", int(hoy.sum()))
+    k[0].metric(f"{estado.capitalize()} that day", int(hoy.sum()))
     k[1].metric("Entered that day", int((hoy & ~antes).sum()),
                 help=f"{estado.capitalize()} at the end of this day but not of the previous one.")
     k[2].metric("Left that day", int((antes & ~hoy).sum()) if i else 0,
                 help=f"{estado.capitalize()} at the end of the previous day but not of this one.")
-    k[3].metric(f"Max {col_dias.lower()}", f"{int(df.loc[hoy, dias[i]].max())}" if hoy.any() else "—")
+    k[3].metric(f"Max {col_dias.lower()} that day", f"{int(df.loc[hoy, dias[i]].max())}" if hoy.any() else "—")
     if not hoy.any():
         st.success(f"No tickets {estado} that day", icon=":material/check_circle:")
     else:
