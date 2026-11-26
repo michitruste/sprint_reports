@@ -326,7 +326,8 @@ def _ticket(key, base: str = "") -> str:
     return f"<a class='jira' href='{html.escape(base)}/browse/{quote(str(key))}' target='_blank' rel='noopener'>{k}</a>"
 
 
-def _table(df: pd.DataFrame, pct_cols=(), num_cols=(), base: str = "") -> str:
+def _table(df: pd.DataFrame, pct_cols=(), num_cols=(), base: str = "", visibles: int | None = None) -> str:
+    """HTML table. visibles = rows shown before "Show all" (the rest get class 'extra'); None = all."""
     if df is None or df.empty:
         return "<p class='muted'>No data.</p>"
     head = "".join(f"<th>{html.escape(str(c))}</th>" for c in df.columns)
@@ -343,7 +344,8 @@ def _table(df: pd.DataFrame, pct_cols=(), num_cols=(), base: str = "") -> str:
                 t = "" if (v is None or (not isinstance(v, str) and pd.isna(v))) else str(v)
             cls = " class='n'" if c in pct_cols or c in num_cols or isinstance(v, (int, float)) else ""
             tds.append(f"<td{cls}>{_ticket(t, base) if c == 'Ticket' else html.escape(t)}</td>")
-        body.append("<tr>" + "".join(tds) + "</tr>")
+        extra = " class='extra'" if visibles is not None and len(body) >= visibles else ""
+        body.append(f"<tr{extra}>" + "".join(tds) + "</tr>")
     return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(body)}</tbody></table>"
 
 
@@ -427,13 +429,25 @@ def _comentarios_html(pdia: dict, df: pd.DataFrame, base: str = "") -> str:
             f"({sum(b.count('<li>') for b in bloques)})</summary>{''.join(bloques)}</details>")
 
 
-def _scroll_table(df: pd.DataFrame, vacio: str, style: str = "", ok: bool = True, base: str = "") -> str:
-    """Scrollable table, or a short message when there are no rows (instead of an empty box with 'No data').
+FILAS_VISIBLES = 10  # rows of the Blockers / Verifying / Carry over / Carry-in tables shown before "Show all"
+
+
+def _scroll_table(df: pd.DataFrame, vacio: str, style: str = "", ok: bool = True, base: str = "",
+                  visibles: int = FILAS_VISIBLES) -> str:
+    """Full-height table (horizontal scroll only if it is too wide): the first `visibles` rows and a
+    "Show all" button for the rest (printing always shows every row). A short message when there are no rows.
     ok=True marks the message as good news (check mark); False is a neutral note."""
     st = f" style='{style}'" if style else ""
     if df is None or df.empty:
         return f"<p class='empty{' ok' if ok else ''}'{st}>{html.escape(vacio)}</p>"
-    return f"<div class='scroll'{st}>{_table(df, base=base)}</div>"
+    if len(df) <= visibles:
+        return f"<div class='tbl'{st}>{_table(df, base=base)}</div>"
+    n = len(df)
+    mas, menos = f"Show all {n} rows", f"Show only the first {visibles}"
+    boton = (f"<button type='button' class='more' data-more='{mas}' data-less='{menos}' onclick=\"var t=this."
+             "previousElementSibling;t.classList.toggle('collapsed');this.textContent=t.classList.contains("
+             f"'collapsed')?this.dataset.more:this.dataset.less\">{mas}</button>")
+    return f"<div class='tbl collapsed'{st}>{_table(df, base=base, visibles=visibles)}</div>{boton}"
 
 
 def _bars(rows: list[tuple[str, list[float]]], series: list[str], unit="tickets", base: str = "") -> str:
@@ -648,6 +662,11 @@ a.jira{{color:var(--link);text-decoration:none}}a.jira:hover{{text-decoration:un
 .coms{{margin:10px 0 4px;font-size:13px}}.coms summary{{cursor:pointer;color:var(--ink2);font-size:14px;margin-bottom:6px}}
 .com{{display:grid;grid-template-columns:90px 1fr;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}}
 .com ul{{margin:0;padding-left:16px}}.com li{{margin:2px 0}}
+.tbl{{overflow-x:auto;border:1px solid var(--line);border-radius:8px}}
+.tbl.collapsed tr.extra{{display:none}}
+.more{{margin:6px 0 2px;font:inherit;font-size:13px;padding:5px 12px;border:1px solid var(--line);border-radius:6px;
+background:var(--card);color:var(--ink);cursor:pointer}}.more:hover{{border-color:var(--ink2)}}
+@media print{{.tbl.collapsed tr.extra{{display:table-row}}.more{{display:none}}.tbl{{overflow:visible}}}}
 .empty.ok::before{{content:"✔ ";color:var(--ok)}}
 .grid2{{display:grid;grid-template-columns:1fr 1fr;gap:20px}}@media(max-width:800px){{.grid2{{grid-template-columns:1fr}}}}
 .grid3{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px}}
