@@ -426,6 +426,7 @@ def pagina_reporte():
                 st.rerun()
             bar_chart(list(bl["Ticket"]), {"Days blocked": [float(x) if pd.notna(x) else 0 for x in bl["Days blocked"]]},
                       horizontal=True, height=max(220, 34 * len(bl)), unit=" days")
+        por_dia_seccion(rep, "blocked", sin_cierre)
 
     # ---------------------------------------------------------------- 5
     with tabs["Verifying"]:
@@ -449,6 +450,7 @@ def pagina_reporte():
             bar_chart(list(vf["Ticket"]),
                       {"Days in verifying": [float(x) if pd.notna(x) else 0 for x in vf["Days in verifying"]]},
                       horizontal=True, height=max(220, 34 * len(vf)), unit=" days")
+        por_dia_seccion(rep, "verifying", sin_cierre)
 
     # ---------------------------------------------------------------- 6
     with tabs["Carry over"]:
@@ -666,6 +668,79 @@ def transiciones_tab(rep: dict):
              orden=1),
         dict(nombre=f"Ideal {EN_DONE}", y=ideal[EN_DONE], color=SERIES[1], ideal=True, orden=2)])
     _mostrar_dias(fig, tr, "tickets", height=380)
+
+
+POR_DIA_TXT = {"blocked": ("blocked", "Days blocked", SERIES[7]),
+               "verifying": ("in verifying", "Days in verifying", SERIES[0])}
+
+
+def por_dia_seccion(rep: dict, clave: str, sin_cierre: bool):
+    """Pages 4 and 5: which tickets were blocked / in verifying at the end of each working day, with a day
+    slider, the count per day and the ticket × day grid (same data as the HTML report)."""
+    estado, col_dias, color = POR_DIA_TXT[clave]
+    st.subheader("Day by day",
+                 help=f"Tickets {estado} at the end of each working day of the sprint (Mon–Fri; the last day: at "
+                      "the moment of the snapshot), from each ticket's Jira history. Only tickets in the sprint at "
+                      f"close, from the moment they entered it. *{col_dias}* counts calendar days, like the table "
+                      "above.")
+    pdia = rep.get("por_dia") or {}
+    df = pdia.get(clave)
+    if sin_cierre:
+        st.info("The day-by-day view shows with the close or mid-sprint snapshot.", icon=":material/hourglass_top:")
+        return
+    if df is None:
+        st.info("No history in these snapshots: it comes from snapshots taken from now on (with "
+                "`carry_in_con_historial: true`) or sprints rebuilt again.", icon=":material/info:")
+        return
+    if df.empty:
+        st.success(f"No ticket was {estado} on any day of the sprint", icon=":material/check_circle:")
+        return
+    dias, fechas = pdia["dias"], pdia["fechas"]
+    etiquetas = [f"{d} · {f}" for d, f in zip(dias, fechas)]
+    sel = st.select_slider("Day", etiquetas, value=etiquetas[-1], key=f"por_dia_{clave}",
+                           help="Move it to see the tickets of each day.")
+    i = etiquetas.index(sel)
+    activos = df[dias].notna()
+    conteo = activos.sum()
+    fig = go.Figure(go.Bar(x=etiquetas, y=list(conteo), text=list(conteo), textposition="outside", cliponaxis=False,
+                           marker=dict(color=color, opacity=[1 if k == i else .35 for k in range(len(dias))]),
+                           hovertemplate=f"%{{x}}: %{{y}} tickets {estado}<extra></extra>"))
+    fig.update_layout(height=200, margin=dict(l=10, r=10, t=20, b=10), plot_bgcolor="rgba(0,0,0,0)",
+                      paper_bgcolor="rgba(0,0,0,0)", bargap=0.35)
+    fig.update_xaxes(type="category", showgrid=False, tickvals=etiquetas, ticktext=[f"{d}<br>{f}" for d, f in zip(dias, fechas)])
+    fig.update_yaxes(showgrid=True, gridcolor="rgba(128,128,128,.15)", zeroline=False, title_text="tickets",
+                     rangemode="tozero")
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key=f"por_dia_fig_{clave}")
+
+    hoy = activos[dias[i]]
+    antes = activos[dias[i - 1]] if i else (df[dias[0]] > 0).fillna(False)  # day 1: already in that state before it
+    k = st.columns(4)
+    k[0].metric(f"Tickets {estado}", int(hoy.sum()))
+    k[1].metric("Entered that day", int((hoy & ~antes).sum()),
+                help=f"{estado.capitalize()} at the end of this day but not of the previous one.")
+    k[2].metric("Left that day", int((antes & ~hoy).sum()) if i else 0,
+                help=f"{estado.capitalize()} at the end of the previous day but not of this one.")
+    k[3].metric(f"Max {col_dias.lower()}", f"{int(df.loc[hoy, dias[i]].max())}" if hoy.any() else "—")
+    if not hoy.any():
+        st.success(f"No tickets {estado} that day", icon=":material/check_circle:")
+    else:
+        # since which sprint day it has been in that state without a break
+        desde = []
+        for idx in df.index[hoy]:
+            j = i
+            while j > 0 and activos.at[idx, dias[j - 1]]:
+                j -= 1
+            desde.append(f"{dias[j]} · {fechas[j]}" + (" or before" if j == 0 and df.at[idx, dias[0]] > 0 else ""))
+        tabla = df.loc[hoy, ["Ticket", "Summary"]].assign(**{col_dias: df.loc[hoy, dias[i]].astype(int).values,
+                                                             "Since": desde})
+        st.dataframe(tabla.sort_values(col_dias, ascending=False), hide_index=True, use_container_width=True,
+                     column_config={col_dias: st.column_config.NumberColumn(format="%d d")})
+    with st.expander(f"All days: tickets {estado} by day (ticket × day)"):
+        st.caption(f"Each cell: {col_dias.lower()} at the end of that day; empty = not {estado}.")
+        grid = df.rename(columns=dict(zip(dias, etiquetas)))
+        st.dataframe(grid.style.map(lambda v: "" if pd.isna(v) else f"background-color: {color}38",
+                                    subset=etiquetas),
+                     hide_index=True, use_container_width=True)
 
 
 def componentes_tab(comp: pd.DataFrame, sin_cierre: bool):

@@ -38,6 +38,8 @@ COLUMNAS = [
     "entro_rfa", "rfa_a_done",
     # status category over time: "YYYY-MM-DD HH:MM:SS|Category; ..." (first one without date = since always)
     "historial_estados",
+    # blocked or not over time (status category Blocked, Flagged, blocking labels): "|No; YYYY-MM-DD HH:MM:SS|Yes; ..."
+    "historial_bloqueo",
 ]
 
 
@@ -186,6 +188,7 @@ def normalize(issues: list[dict], cfg: dict, snapshot_ts: datetime) -> pd.DataFr
             "resolutiondate": (fl.get("resolutiondate") or "")[:19],
             "parent": (fl.get("parent") or {}).get("key", ""),
             "entro_sprint": "", "salio_sprint": "", "sprint_inicio": "", "entro_rfa": "", "rfa_a_done": "", "historial_estados": "",
+            "historial_bloqueo": "",
         })
     df = pd.DataFrame(rows, columns=[c for c in COLUMNAS if c not in ("sprint", "snapshot_tipo", "snapshot_ts")])
     return df
@@ -259,6 +262,66 @@ def linea_estados(histories: list[dict], cfg: dict, actual: str = "", estados: d
         if c and c != linea[-1][1]:
             linea.append((t.to_pydatetime().astimezone().strftime("%Y-%m-%d %H:%M:%S"), c))
     return "; ".join(f"{t}|{c}" for t, c in linea if c)
+
+
+def linea_bloqueo(histories: list[dict], cfg: dict, status: str = "", flagged: str = "", labels: str = "",
+                  estados: dict | None = None, hasta=None) -> str:
+    """Blocked or not over time, from the changelog of the status, Flagged and labels (same rule as the
+    snapshot's `bloqueado` column): "|No; 2026-11-04 10:00:00|Yes; 2026-11-06 16:20:00|No" (local time; the
+    first entry has no date: the state before the first change). `status`, `flagged`, `labels` = current
+    values ("a; b" labels), used for fields that never changed. `hasta` = UTC Timestamp: later changes ignored."""
+    f, bloqueo = cfg.get("campos", {}), cfg.get("bloqueo", {})
+    blocked_labels = {str(x).lower() for x in bloqueo.get("labels", [])}
+    lookup, estados = status_lookup(cfg), estados or {}
+    flag_campos = {"flagged"} | ({str(f["flagged"]).lower()} if f.get("flagged") else set())
+    cambios = []
+    for h in histories or []:
+        t = pd.to_datetime(h.get("created"), utc=True, errors="coerce")
+        if pd.isna(t):
+            continue
+        for item in h.get("items", []) or []:
+            nombres = {str(item.get("field", "")).lower(), str(item.get("fieldId", "")).lower()}
+            tipo = "status" if "status" in nombres else "flag" if nombres & flag_campos else                 "labels" if "labels" in nombres else None
+            if tipo:
+                cambios.append((t, tipo, item))
+    cambios.sort(key=lambda x: x[0])
+    # before its first change each field had its "from" value; a field that never changed has the current one
+    valor = {"status": str(status or ""), "flag": str(flagged or ""),
+             "labels": " ".join(x.strip() for x in str(labels or "").split(";") if x.strip())}
+    for tipo in valor:
+        primero = next((it for _, k, it in cambios if k == tipo), None)
+        if primero is not None:
+            valor[tipo] = str(primero.get("fromString") or "")
+
+    def bloqueado() -> bool:
+        st = valor["status"]
+        cat = categoria_de(st, estados.get(st.lower(), ""), lookup) if st else ""
+        return es_bloqueado(cat, valor["flag"], valor["labels"].split(), bloqueo, blocked_labels)
+
+    linea = [("", bloqueado())]
+    for t, tipo, item in cambios:
+        if hasta is not None and t > hasta:
+            break
+        valor[tipo] = str(item.get("toString") or "")
+        b = bloqueado()
+        if b != linea[-1][1]:
+            linea.append((t.to_pydatetime().astimezone().strftime("%Y-%m-%d %H:%M:%S"), b))
+    return "; ".join(f"{t}|{'Yes' if b else 'No'}" for t, b in linea)
+
+
+def tramo_en(linea: str, momento: pd.Timestamp) -> tuple[str, pd.Timestamp | None]:
+    """(value of a `linea_estados` / `linea_bloqueo` timeline at a (local, naive) moment, since when it has
+    that value); since = None when it had it before the first recorded change. ("", None) if unknown."""
+    actual, desde = "", None
+    for parte in str(linea or "").split(";"):
+        if "|" not in parte:
+            continue
+        t, c = parte.strip().split("|", 1)
+        if t and pd.Timestamp(t) > momento:
+            break
+        if c != actual:
+            actual, desde = c, (pd.Timestamp(t) if t else None)
+    return actual, desde
 
 
 def categoria_en(linea: str, momento: pd.Timestamp) -> str:
@@ -516,7 +579,7 @@ def load_snapshot(path: str | Path) -> pd.DataFrame:
     df = df.drop(columns=["story_points"], errors="ignore")
     df["num_sprints"] = pd.to_numeric(df["num_sprints"], errors="coerce").fillna(0).astype(int)
     for c in ("verificando_desde", "dias_verificando", "entro_sprint", "salio_sprint", "sprint_inicio",
-              "entro_rfa", "rfa_a_done", "historial_estados"):  # columns that older snapshots lack
+              "entro_rfa", "rfa_a_done", "historial_estados", "historial_bloqueo"):  # columns older snapshots lack
         if c not in df:
             df[c] = ""
     for c in ("dias_bloqueado", "dias_verificando"):

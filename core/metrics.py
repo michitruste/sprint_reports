@@ -28,7 +28,7 @@ import numpy as np
 import pandas as pd
 
 from .config import normaliza_sprint, uses_components
-from .snapshots import CAT_DONE, CAT_RFA, CAT_VERIFYING, categoria_en, opciones_sprint
+from .snapshots import CAT_DONE, CAT_RFA, CAT_VERIFYING, categoria_en, opciones_sprint, tramo_en
 
 VARIABLES = ["committed", "delivered", "engineering_done", "carry_over", "carry_over_committed",
              "added", "added_delivered", "removed", "blocked", "blocked_start", "verifying", "verifying_start", "total_end", "carry_in"]
@@ -197,6 +197,58 @@ def _dias_laborables_entre(ini: pd.Series, fin: pd.Series) -> pd.Series:
     return (cal - fines).clip(lower=0)
 
 
+def _habiles(t0: pd.Timestamp, t_fin: pd.Timestamp) -> pd.DatetimeIndex:
+    """Working days (Mon-Fri) of the sprint, from the start day to the snapshot day."""
+    habiles = pd.bdate_range(t0.normalize(), t_fin.normalize())  # Saturdays and Sundays are left out
+    if not len(habiles):  # sprint entirely on a weekend: keep the calendar days
+        habiles = pd.date_range(t0.normalize(), t_fin.normalize())
+    return habiles
+
+
+# Day-by-day view of pages 4 (Blockers) and 5 (Verifying): timeline column and the value that counts
+POR_DIA = {"blocked": ("historial_bloqueo", "Yes"), "verifying": ("historial_estados", CAT_VERIFYING)}
+
+
+def por_dia_bloqueo_verifying(d: pd.DataFrame) -> dict:
+    """Which tickets were blocked / in verifying at the end of each working day of the sprint (the last day:
+    at the close or mid-sprint snapshot), from each ticket's timeline (historial_bloqueo / historial_estados).
+    Only tickets in the sprint at close, and only from the moment they entered the sprint.
+
+    Returns {"dias": ["Day 1", ...], "fechas": ["Tue 04 Nov", ...], "blocked": df, "verifying": df}; each df
+    has Ticket, Summary and one column per day with the days the ticket had been in that state (calendar
+    days, like "Days blocked"; empty = not in that state). df = None when the snapshots lack that timeline."""
+    t0, t_fin = d.attrs.get("t0"), d.attrs.get("t_fin")
+    if t0 is None or t_fin is None or pd.isna(t0) or pd.isna(t_fin):
+        return {}
+    habiles = _habiles(t0, t_fin)
+    n = len(habiles)
+    momentos = [t_fin if i == n - 1 else min(f + pd.Timedelta(hours=23, minutes=59, seconds=59), t_fin)
+                for i, f in enumerate(habiles)]
+    out = {"dias": [f"Day {i}" for i in range(1, n + 1)], "fechas": [f.strftime("%a %d %b") for f in habiles]}
+    dentro = d[d["en_cierre"]]
+    entro = pd.to_datetime(dentro["entro_sprint"].replace("", None), errors="coerce")         if "entro_sprint" in dentro else pd.Series(pd.NaT, index=dentro.index)
+    for clave, (col, valor) in POR_DIA.items():
+        lineas = dentro[col].fillna("").astype(str) if col in dentro else pd.Series("", index=dentro.index)
+        if not (lineas != "").any():
+            out[clave] = None
+            continue
+        filas = []
+        for idx in dentro.index[lineas != ""]:
+            dias = []
+            for m in momentos:
+                v, desde = tramo_en(lineas[idx], m)
+                fuera = pd.notna(entro[idx]) and entro[idx] > m  # not in the sprint yet
+                dias.append(None if fuera or v != valor else max(0, (m - (desde if desde is not None else t0)).days))
+            if any(x is not None for x in dias):
+                filas.append([dentro.at[idx, "key"], dentro.at[idx, "summary"]] + dias)
+        df = pd.DataFrame(filas, columns=["Ticket", "Summary"] + out["dias"])
+        for c in out["dias"]:
+            df[c] = pd.to_numeric(df[c], errors="coerce").astype("Int64")
+        primero = df[out["dias"]].notna().values.argmax(axis=1) if len(df) else []
+        out[clave] = df.assign(_p=primero).sort_values(["_p", "Ticket"]).drop(columns="_p").reset_index(drop=True)
+    return out
+
+
 def transiciones_por_dia(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     """Tickets in the sprint at close, counted by the sprint day on which they moved (last time) into
     Ready for Acceptance and from Ready for Acceptance to Done. Only working days (Mon-Fri): Day 1 = the
@@ -223,9 +275,7 @@ def transiciones_por_dia(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     if not any(f.notna().any() for f in fechas.values()) and not (lineas != "").any():
         return vacio
     dia0, dia_fin = t0.normalize(), t_fin.normalize()
-    habiles = pd.bdate_range(dia0, dia_fin)  # Saturdays and Sundays are left out
-    if not len(habiles):  # sprint entirely on a weekend: keep the calendar days
-        habiles = pd.date_range(dia0, dia_fin)
+    habiles = _habiles(t0, t_fin)
     n_dias = len(habiles)
     dias = pd.DataFrame({"day": range(1, n_dias + 1)})
     dias["date"] = [f.date() for f in habiles]
@@ -344,7 +394,8 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     cols = ["key", "summary", "issue_type", "status", "categoria", "assignee", "reporter", "sprints",
             "componente", "num_sprints", "bloqueado", "bloqueado_desde", "dias_bloqueado",
             "verificando_desde", "dias_verificando", "ultimo_comentario", "fecha_ultimo_comentario", "razon_bloqueo", "equipo_responsable", "eta", "proxima_accion", "labels", "priority",
-            "entro_sprint", "salio_sprint", "sprint_inicio", "entro_rfa", "rfa_a_done", "historial_estados"]
+            "entro_sprint", "salio_sprint", "sprint_inicio", "entro_rfa", "rfa_a_done", "historial_estados",
+            "historial_bloqueo"]
     s = s[[c for c in cols if c in s.columns]].add_suffix("_ini").rename(columns={"key_ini": "key"})
     e = e[[c for c in cols if c in e.columns]].add_suffix("_fin").rename(columns={"key_fin": "key"})
     d = s.merge(e, on="key", how="outer", indicator=True)
@@ -404,7 +455,7 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     salio = salio_fin.where(salio_fin != "", texto("salio_sprint_ini"))
     d["salio_sprint"] = salio.where(~d["en_cierre"] | dentro, "")
     # transitions (Jira history): from the close snapshot if the ticket is there, else from the start one
-    for c in ("entro_rfa", "rfa_a_done", "historial_estados"):
+    for c in ("entro_rfa", "rfa_a_done", "historial_estados", "historial_bloqueo"):
         d[c] = texto(f"{c}_fin").where(d["en_cierre"], texto(f"{c}_ini"))
     d.attrs["t0"], d.attrs["t_fin"] = t0, t_fin  # sprint start / close moment, for the transitions chart
 
@@ -503,6 +554,8 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
 
     # --- page 2: transitions by day (any -> Ready for Acceptance, Ready for Acceptance -> Done)
     transiciones, trans_res = transiciones_por_dia(d) if not sin_cierre else (pd.DataFrame(), {})
+    # --- pages 4 and 5: blocked / in verifying at the end of each working day
+    por_dia = por_dia_bloqueo_verifying(d) if not sin_cierre else {}
     d.attrs.clear()  # internal dates only for the line above (Streamlit cannot show tables with them)
 
     # --- page 2: breakdown by status
@@ -633,7 +686,8 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
     return {"summary": summary, "formulas": formulas, "detalle": d, "composicion": composicion, "estados": status,
             "componentes": componentes, "blockers": blockers, "verifying": verifying,
             "carry_over": carry,
-            "carry_in": carry_in, "transiciones": transiciones, "transiciones_resumen": trans_res}
+            "carry_in": carry_in, "transiciones": transiciones, "transiciones_resumen": trans_res,
+            "por_dia": por_dia}
 
 
 # ------------------------------------------------------------------ history

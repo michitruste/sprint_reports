@@ -30,7 +30,7 @@ from .jira_client import JiraClient
 from .snapshots import (CAT_VERIFYING, FUENTE_CHANGELOG, _adf_text, _blocked_since, _category_since, add_days,
                         categoria_de,
                         client_from_env, es_bloqueado, normalize, parse_sprints, requested_fields,
-                        linea_estados, save_snapshot, transiciones)
+                        linea_bloqueo, linea_estados, save_snapshot, transiciones)
 
 
 # ------------------------------------------------------------------ helpers
@@ -385,6 +385,8 @@ def _fila_en(base: dict, hist: list[dict], periodos: list[dict], t: pd.Timestamp
         fila["verificando_desde"] = _category_since(antes, cfg, CAT_VERIFYING) or _texto_local(t)
     fila["entro_rfa"], fila["rfa_a_done"] = transiciones(hist, cfg, estados, hasta=t)
     fila["historial_estados"] = linea_estados(hist, cfg, base["status"], estados, hasta=t)
+    fila["historial_bloqueo"] = linea_bloqueo(hist, cfg, base["status"], base["flagged"], base["labels"], estados,
+                                              hasta=t)
     return fila
 
 
@@ -433,6 +435,8 @@ def sprints_desde_historial(cfg: dict, client: JiraClient, issues: list[dict], d
         historiales[key] = hist
         df.at[idx, "entro_rfa"], df.at[idx, "rfa_a_done"] = transiciones(hist, cfg, estados)
         df.at[idx, "historial_estados"] = linea_estados(hist, cfg, df.at[idx, "status"], estados)
+        df.at[idx, "historial_bloqueo"] = linea_bloqueo(hist, cfg, df.at[idx, "status"], df.at[idx, "flagged"],
+                                                        df.at[idx, "labels"], estados)
         fl = (por_key.get(key) or {}).get("fields", {})
         actuales = {str(s["id"]) for s in parse_sprints(fl.get(campo)) if s["id"]}
         periodos = periodos_sprint(hist, campo, actuales, ts(fl.get("created")), ts(fl.get("updated")))

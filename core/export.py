@@ -338,6 +338,39 @@ def _table(df: pd.DataFrame, pct_cols=(), num_cols=()) -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(body)}</tbody></table>"
 
 
+def _matriz_por_dia(rep: dict, clave: str) -> str:
+    """Pages 4 and 5: ticket × working-day grid; a colored cell = blocked / in verifying at the end of that day,
+    with the days it had been in that state. Prints well (unlike a slider)."""
+    estado, color = {"blocked": ("blocked", SERIES[7]), "verifying": ("in verifying", SERIES[0])}[clave]
+    pdia = rep.get("por_dia") or {}
+    h3 = (f"<h3 class='muted' style='font-size:14px;margin-top:18px'>Day by day: tickets {estado} at the end of "
+          f"each working day</h3>")
+    if rep["summary"].get("sin_cierre"):
+        return ""
+    df = pdia.get(clave)
+    if df is None:
+        return h3 + ("<p class='muted' style='font-size:13px'>No history in these snapshots: it comes from snapshots "
+                     "taken from now on or sprints rebuilt again.</p>")
+    if df.empty:
+        return h3 + f"<p class='empty ok'>No ticket was {estado} on any day of the sprint</p>"
+    dias, fechas = pdia["dias"], pdia["fechas"]
+    head = "".join(f"<th>{html.escape(d.replace('Day ', 'D'))}<br>{html.escape(f[:3])}</th>" for d, f in zip(dias, fechas))
+    filas = []
+    for _, r in df.iterrows():
+        celdas = "".join(
+            "<td></td>" if pd.isna(r[d]) else
+            f"<td class='on' style='background:{color}38' title='{html.escape(str(r['Ticket']))} · {html.escape(d)}: "
+            f"{int(r[d])} d'>{int(r[d])}</td>" for d in dias)
+        filas.append(f"<tr><th class='tk' title='{html.escape(str(r['Summary']))}'>{html.escape(str(r['Ticket']))}"
+                     f"</th>{celdas}</tr>")
+    total = "".join(f"<td><b>{int(df[d].notna().sum())}</b></td>" for d in dias)
+    return (h3 + f"<div class='scroll'><table class='mx'><thead><tr><th></th>{head}</tr></thead><tbody>"
+            + "".join(filas) + f"<tr class='tot'><th class='tk'>Total</th>{total}</tr></tbody></table></div>"
+            + f"<div class='legend'><span><i style='background:{color}38'></i>{html.escape(estado.capitalize())} "
+              "(number = days in that state, calendar days like the table) · empty = not "
+            + html.escape(estado) + " · hover a ticket for its summary</span></div>")
+
+
 def _scroll_table(df: pd.DataFrame, vacio: str, style: str = "", ok: bool = True) -> str:
     """Scrollable table, or a short message when there are no rows (instead of an empty box with 'No data').
     ok=True marks the message as good news (check mark); False is a neutral note."""
@@ -539,6 +572,10 @@ th,td{{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;verti
 th{{font-weight:600;color:var(--ink2);position:sticky;top:0;background:var(--card)}}td.n{{text-align:right;font-variant-numeric:tabular-nums}}
 .scroll{{max-height:520px;overflow:auto;border:1px solid var(--line);border-radius:8px}}
 .empty{{margin:0;padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink2)}}
+.mx{{width:auto;min-width:100%}}.mx th,.mx td{{text-align:center;padding:4px 6px;font-size:12px;border-bottom:1px solid var(--line)}}
+.mx th.tk{{text-align:left;white-space:nowrap;position:static}}.mx td.on{{font-variant-numeric:tabular-nums}}
+.mx tr.tot td,.mx tr.tot th{{border-top:2px solid var(--line)}}
+@media print{{.mx td.on{{-webkit-print-color-adjust:exact;print-color-adjust:exact}}}}
 .empty.ok::before{{content:"✔ ";color:var(--ok)}}
 .grid2{{display:grid;grid-template-columns:1fr 1fr;gap:20px}}@media(max-width:800px){{.grid2{{grid-template-columns:1fr}}}}
 .grid3{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px}}
@@ -584,11 +621,13 @@ Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
 {bl_kpis}
 {_scroll_table(bl, "No blockers in this snapshot")}
 {dias_bars(bl, "Days blocked")}
+{_matriz_por_dia(rep, "blocked")}
 
 <h2>{num['vf']} · Verifying ({len(rep['verifying'])})</h2>
 {vf_kpis}
 {_scroll_table(vf, "No tickets in verifying in this snapshot")}
 {dias_bars(vf, "Days in verifying")}
+{_matriz_por_dia(rep, "verifying")}
 
 <h2>{html.escape(co_titulo)}</h2>
 {co_kpis}

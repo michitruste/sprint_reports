@@ -256,6 +256,15 @@ Add or edit them in Settings → Metrics & formulas.
 - **Verifying since** comes from the changelog: the last time the status moved into that category from another one.
   Snapshots taken before this page existed show it empty.
 
+### Day by day (Blockers and Verifying)
+- Under each table, **Day by day** shows which tickets were blocked / in verifying at the end of every working day
+  of the sprint (the last day: at the snapshot), and for how many days. In the app a **day slider** changes the
+  cards and the table; the HTML report shows the whole sprint as a **ticket × day grid** (it prints well).
+- It comes from each ticket's timeline in the close (or mid-sprint) snapshot: `historial_estados` for Verifying and
+  `historial_bloqueo` (status Blocked, Flagged or a blocking label) for Blockers. They are saved by snapshots taken
+  with `carry_in_con_historial: true` and by rebuilt sprints; older snapshots show a note instead.
+- Only tickets in the sprint at close, from the moment they entered it.
+
 ## Structure
 ```
 app.py               web app (Streamlit)
