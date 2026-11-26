@@ -442,8 +442,9 @@ def to_html(rep: dict, cfg: dict) -> str:
     else:
         est_bars = _bars([(r["category"], [r["tickets_start"], r["tickets_end"]]) for _, r in est.iterrows()],
                          ["Start", "Close"])
-        comp_bars = _bars([(r["component"], [r["committed_tickets"], r["delivered_tickets"], r["carry_over_tickets"]])
-                           for _, r in comp.iterrows()], ["Committed", "Delivered", "Carry over"]) if len(comp) else ""
+        comp_bars = _bars([(r["component"], [r["committed_tickets"], r["delivered_tickets"], r["carry_over_tickets"],
+                                             r["added_tickets"]])
+                           for _, r in comp.iterrows()], ["Committed", "Delivered", "Carry over", "Added"]) if len(comp) else ""
     titulo_comp = ("Status at start (the outcome will show with the close snapshot)" if sin else
                    "Commitment vs outcome (how " + ("each ticket is doing to date)" if s["cierre_tipo"] == "intermedio"
                                                    else "each ticket ended at close)"))
@@ -455,16 +456,52 @@ def to_html(rep: dict, cfg: dict) -> str:
     cierre_txt = ("No close yet" if sin else
                   f"Close: {html.escape(s['cierre_ts'])} ({html.escape(TIPO_LABEL.get(s['cierre_tipo'], s['cierre_tipo']))})")
 
+    # KPI cards of pages 3–6 (the same tiles as the app tabs)
+    kpis_row = lambda tiles: f"<div class='kpis'>{''.join(tiles)}</div>"
+
+    def dias_kpis(df, col):  # average / max days of a Blockers or Verifying table
+        d = pd.to_numeric(df[col], errors="coerce") if len(df) and col in df else pd.Series(dtype=float)
+        return (f"{d.mean():.1f}" if d.notna().any() else "—"), (f"{d.max():.0f}" if d.notna().any() else "—")
+
+    bl, vf, ci = rep["blockers"], rep["verifying"], rep["carry_in"]
+    bl_prom, bl_max = dias_kpis(bl, "Days blocked")
+    bl_kpis = kpis_row([kpi("Blocked tickets", str(len(bl))), kpi("Blocked at start", str(s["blocked_start"])),
+                        kpi("Average days blocked", bl_prom), kpi("Max days blocked", bl_max)])
+    vf_prom, vf_max = dias_kpis(vf, "Days in verifying")
+    vf_kpis = kpis_row([kpi("Tickets in verifying", str(len(vf))),
+                        kpi("In verifying at start", str(s["verifying_start"])),
+                        kpi("Average days in verifying", vf_prom), kpi("Max days in verifying", vf_max)])
+    pct_comp = lambda v: format_value(v / s["committed"], "pct") if s["committed"] else "—"
+    co_kpis = "" if sin else kpis_row([
+        kpi("Tickets in carry over", str(len(co))),
+        kpi("From the commitment", str(s["carry_over_committed"])),
+        kpi("% of commitment", pct_comp(s["carry_over_committed"])),
+        kpi("Carried 2+ sprints", str(int((co["Sprints carried"] > 1).sum()) if len(co) else 0))])
+    ci_kpis = kpis_row([
+        kpi("Carried-in carry over", f"{len(ci)} {u}"),
+        kpi("% of commitment", pct_comp(len(ci))),
+        kpi("Carried 3+ sprints", str(int((ci["Sprints carried"] >= 3).sum()) if len(ci) else 0)),
+        kpi("Blocked at start", str(int((ci["Blocked at start"] == "Yes").sum()) if len(ci) else 0))])
+    comp_cards = "" if sin else "<div class='kpis'>" + "".join(
+        f"<div class='kpi'><div class='v' style='font-size:17px'>{html.escape(str(r['component']))}</div>"
+        f"<div class='k' style='margin-top:6px'>Say/Do</div><div class='v'>{format_value(r['say_do'], 'pct')}</div>"
+        f"<div class='k'>Engineering</div><div class='v'>{format_value(r['engineering_ratio'], 'pct')}</div>"
+        f"<div class='s'>{r['committed_tickets']} committed tickets · {r['blocked_tickets']} blocked</div></div>"
+        for _, r in comp.iterrows()) + "</div>"
+
     # page numbers: the component page only exists when the team reports components
     con_comp = len(comp) > 0
     num = dict(zip(["bl", "vf", "co"], range(4, 7) if con_comp else range(3, 6)))
     co_titulo = co_titulo.replace("6 ·", f"{num['co']} ·", 1)
     comp_html = (f"""<h2>3 · Breakdown by component</h2>
+{comp_cards}
 {comp_bars}
 <div class="scroll" style="margin-top:12px">{_table(comp, pct_cols=['say_do', 'engineering_ratio'])}</div>
 """ if con_comp else "")
     co_comp_html = (f"""<div><h3 class="muted" style="font-size:14px">By component</h3>{_bars([(k, [v]) for k, v in co.groupby('Component')['Ticket'].count().items()], ['Tickets']) if len(co) else ''}</div>"""
                     if "Component" in co else "")
+    co_age_html = (f"""<div><h3 class="muted" style="font-size:14px">Age (# sprints)</h3>{_bars([(f'{k} sprint(s)', [v]) for k, v in co.groupby('Sprints carried')['Ticket'].count().items()], ['Tickets'])}</div>"""
+                   if len(co) and "Sprints carried" in co else "")
     equipo = (cfg.get("_equipo") or {}).get("nombre")
     titulo = (f"{cfg.get('app', {}).get('titulo', 'Sprint Report')} — "
               + (f"{equipo} · " if equipo else "") + f"{s['sprint']}")
@@ -486,6 +523,7 @@ th,td{{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;verti
 th{{font-weight:600;color:var(--ink2);position:sticky;top:0;background:var(--card)}}td.n{{text-align:right;font-variant-numeric:tabular-nums}}
 .scroll{{max-height:520px;overflow:auto;border:1px solid var(--line);border-radius:8px}}
 .grid2{{display:grid;grid-template-columns:1fr 1fr;gap:20px}}@media(max-width:800px){{.grid2{{grid-template-columns:1fr}}}}
+.grid3{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px}}
 .bars .row{{display:grid;grid-template-columns:150px 1fr;gap:10px;align-items:center;margin:6px 0}}
 .bars .lbl{{font-size:13px;color:var(--ink2);text-align:right}}
 .bar{{display:flex;align-items:center;gap:6px;height:16px;margin:2px 0}}
@@ -525,15 +563,19 @@ Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
 
 {comp_html}
 <h2>{num['bl']} · Blockers dashboard ({len(rep['blockers'])})</h2>
+{bl_kpis}
 <div class="scroll">{_table(rep['blockers'])}</div>
 
 <h2>{num['vf']} · Verifying ({len(rep['verifying'])})</h2>
+{vf_kpis}
 <div class="scroll">{_table(rep['verifying'])}</div>
 
 <h2>{html.escape(co_titulo)}</h2>
-<div class="grid2"><div><h3 class="muted" style="font-size:14px">By reason</h3>{co_bars}</div>
-{co_comp_html}</div>
+{co_kpis}
+<div class="grid3"><div><h3 class="muted" style="font-size:14px">By reason</h3>{co_bars}</div>
+{co_comp_html}{co_age_html}</div>
 <div class="scroll" style="margin-top:12px">{_table(co)}</div>
 <h3 class="muted" style="font-size:14px;margin-top:18px">Carry over brought in from previous sprints ({len(rep['carry_in'])} tickets)</h3>
+{ci_kpis}
 <div class="scroll">{_table(rep['carry_in'])}</div>
 </div></body></html>"""
