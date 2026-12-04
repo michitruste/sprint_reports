@@ -34,7 +34,7 @@ ENV_KEYS = ["JIRA_URL", "JIRA_EMAIL", "JIRA_TOKEN", "APP_PASSWORD"]
 # (snapshots, notes, Power BI, HTML) lives in <carpeta_datos>/teams/<id>/.
 
 # Settings that always belong to the team (saved under equipos.<id>), even when edited from the app.
-TEAM_PATHS = [("jira", "filtro_id"), ("jira", "jql"), ("componentes",),
+TEAM_PATHS = [("jira", "filtro_id"), ("jira", "jql"), ("jira", "sprints_auto"), ("componentes",),
               ("reconstruccion", "boards"), ("reconstruccion", "jql_alcance"), ("app", "equipo")]
 # Dicts replaced as a whole by a team override instead of merged key by key.
 WHOLE_KEYS = {"mapeo_estados", "estados_jira"}

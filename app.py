@@ -21,11 +21,12 @@ from core.config import (build_jql, create_team, data_root, default_team, delete
 from core.export import export_powerbi, to_excel, to_html
 from core.metrics import (COLOR_CARRY, COLOR_ENG, GRP_ADDED, GRP_COMMITTED, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones, lecturas_transiciones, margenes_24h, SEG_COLORES, SEG_REMOVIDO,
                           SEGMENTOS, VARIABLES, build_report, detail_table, eval_all, format_value, history,
-                          comentario_del_dia, resumen_por_dia)
+                          comentario_del_dia, resumen_por_dia, texto_sprints_jira)
 from core.reconstruct import (MODOS_GRUPO, armar_jql_reconstruccion, catalogo_sprints, jql_filtro, reconstruir,
                               sprints_del_grupo, sprints_reconstruibles)
 from core.snapshots import (extract, client_from_env, list_snapshots, load_notes, load_snapshot,
-                            normalize, opciones_sprint, requested_fields, save_notes, sprints_en_filtro,
+                            normalize, opciones_sprint, requested_fields, save_notes, sprints_abiertos_filtro,
+                            seleccion_auto, MODOS_SPRINTS_AUTO,
                             FUENTE_CHANGELOG,
                             NOTAS_COLS, TIPO_LABEL)
 
@@ -301,6 +302,9 @@ def pagina_reporte():
                 "are calculated with the **close** snapshot (or a **mid-sprint** one to see progress).", icon=":material/hourglass_top:")
     else:
         c1.caption(f"Start: {s['inicio_ts']} · Close: {s['cierre_ts']} ({tipo_txt(s['cierre_tipo'])}) · Unit: tickets")
+    if texto_sprints_jira(s):
+        c1.caption(f":material/event_repeat: {texto_sprints_jira(s)}",
+                   help="Jira sprints (as named in Jira) whose tickets are in the start / close snapshots.")
     if intermedio:
         c1.warning("Report **to date** (mid-sprint snapshot): results are partial.", icon=":material/hourglass_top:")
     with c2:
@@ -953,8 +957,8 @@ def historico_tab(lst: pd.DataFrame, m: dict):
 #  EXTRACTION
 # ========================================================================
 @st.cache_data(ttl=600, show_spinner="Looking up sprints in Jira…")
-def _sprints_jira(cfg_yaml: str) -> list[dict]:
-    return sprints_en_filtro(yaml.safe_load(cfg_yaml))
+def _sprints_abiertos(cfg_yaml: str) -> tuple[list[dict], int]:
+    return sprints_abiertos_filtro(yaml.safe_load(cfg_yaml))
 
 
 @st.cache_data(ttl=600, show_spinner="Looking up the sprints of the team's boards…")
@@ -962,51 +966,83 @@ def _sprints_reconstruibles(cfg_yaml: str) -> list[dict]:
     return sprints_reconstruibles(yaml.safe_load(cfg_yaml), catalogo=_catalogo(cfg_yaml))
 
 
-def selector_sprint() -> str | None:
-    """Sprint list taken from Jira (Sprint field of the filter's tickets). None = detect the active one."""
-    AUTO, OTRO = "Detect the active sprint automatically", "Type another name…"
-    estado_txt = {"active": "active", "future": "future", "closed": "closed"}
+def selector_sprint() -> tuple[str | None, list[dict] | None]:
+    """(snapshot name, Jira sprints to include). The Jira sprints are the open ones (active / future)
+    of the filter's tickets, one by one (not grouped by name), so teams with unnormalized names or
+    sprints left open can choose exactly what goes into the snapshot. None = the whole filter."""
+    OTRO = "Type another name…"
+    estado_txt = {"active": "active", "future": "future"}
     usa_comodin = "{sprint}" in (cfg.get("jira", {}).get("jql") or "")
+    guardados = [n for n in list_snapshots(cfg)["sprint"].drop_duplicates() if not str(n).startswith("DEMO")]
 
-    jira, aviso = [], ""
+    abiertos, sin_sprint, aviso = [], 0, ""
     if not env_ok():
         aviso = "No credentials: sprints cannot be loaded from Jira."
     elif usa_comodin:
-        aviso = "Your JQL uses {sprint}, so a sprint must be chosen (Jira cannot be queried without it)."
+        aviso = "Your JQL uses {sprint}, so a sprint name must be chosen (Jira cannot be queried without it)."
     else:
         try:
-            jira = _sprints_jira(yaml.safe_dump(cfg, allow_unicode=True))
+            abiertos, sin_sprint = _sprints_abiertos(yaml.safe_dump(cfg, allow_unicode=True))
         except Exception as e:
             aviso = f"Could not load sprints from Jira: {e}"
 
-    opciones = {} if usa_comodin else {AUTO: None}
-    activos = []
-    for s in jira:
-        etiqueta = f"{s['name']} · {estado_txt.get(s['state'], s['state'] or '?')}"
-        opciones[etiqueta] = s["name"]
-        if s["state"] == "active":
-            activos.append(etiqueta)
-    ya = {v for v in opciones.values() if v}
-    for nombre in list_snapshots(cfg)["sprint"].drop_duplicates():  # sprints of saved snapshots
-        if nombre not in ya and not str(nombre).startswith("DEMO"):
-            opciones[f"{nombre} · already has snapshots"] = nombre
-    opciones[OTRO] = OTRO
+    elegidos = None
+    if abiertos:
+        modo = cfg.get("jira", {}).get("sprints_auto", "todos")
+        por_id = {s["id"]: s for s in abiertos}
+        default = [s["id"] for s in seleccion_auto(abiertos, modo)]
+        ids = st.multiselect(
+            "Jira sprints to include", list(por_id), default=default,
+            format_func=lambda i: f"{por_id[i]['name']} · {estado_txt.get(por_id[i]['state'], por_id[i]['state'])}"
+                                  f" · {por_id[i]['tickets']} tickets",
+            help="Open sprints (active / future) of your filter's tickets, as they are named in Jira. Only the "
+                 "filter's tickets in the chosen sprints go into the snapshot; leave out old sprints the team "
+                 "never closed. Default: the team's choice for scheduled runs (below).")
+        if not ids:
+            st.warning("Choose at least one sprint.", icon=":material/warning:")
+        elif set(ids) != set(por_id) or modo != "todos":
+            elegidos = [por_id[i] for i in ids]
+            if sin_sprint:
+                st.caption(f":material/info: {sin_sprint} ticket(s) of the filter have no open sprint and are left out.")
+        col_nombre, col_modo = st.columns(2)
+        nuevo_modo = col_modo.selectbox("Scheduled runs (and default above) take", list(MODOS_SPRINTS_AUTO),
+                                  index=list(MODOS_SPRINTS_AUTO).index(modo) if modo in MODOS_SPRINTS_AUTO else 0,
+                                  format_func=MODOS_SPRINTS_AUTO.get,
+                                  help="What `extract.py` takes when nobody chooses (Windows scheduled tasks). "
+                                       "**Only the newest active sprint** suits teams that leave old sprints open. "
+                                       "Saved for this team.")
+        if nuevo_modo != modo:
+            cfg.setdefault("jira", {})["sprints_auto"] = nuevo_modo
+            save_config(cfg)
+            st.rerun()
+        if not ids:
+            return None, []
+    else:
+        col_nombre = st.container()
 
-    default = list(opciones).index(activos[0]) if activos else 0
-    elegido = st.selectbox("Sprint", list(opciones), index=default,
-                           help="Taken from the Sprint field of your Jira filter's tickets. "
-                                "Use the same sprint for the start and the close snapshot.")
-    originales = next((s.get("originales", []) for s in jira if s["name"] == opciones[elegido]), [])
-    if any(o != opciones[elegido] for o in originales):
-        st.caption("In Jira: " + " · ".join(originales))
+    # snapshot name: the chosen active Jira sprint with the most tickets (normalized), or an existing / typed one
+    base = elegidos or abiertos
+    sugeridos = list(dict.fromkeys(s["normalizado"] for s in sorted(
+        base, key=lambda s: (s["state"] != "active", -s.get("tickets", 0),
+                             -(int(s["id"]) if str(s["id"]).isdigit() else 0)))))
+    opciones = {n: n for n in sugeridos}
+    if not abiertos and not usa_comodin:
+        opciones = {"Detect the active sprint automatically": None}
+    for n in guardados:
+        opciones.setdefault(f"{n} · already has snapshots", n)
+    opciones[OTRO] = OTRO
+    elegido = col_nombre.selectbox("Snapshot name", list(opciones),
+                           help="Name the snapshot is saved under (the sprint in the report). Use the same name for "
+                                "the start, mid-sprint and close snapshots of a sprint.")
     if aviso:
         st.caption(f":material/warning: {aviso}")
-    if jira and st.button("Refresh sprint list", icon=":material/refresh:", key="refrescar_sprints"):
-        _sprints_jira.clear()
+    if abiertos and st.button("Refresh sprint list", icon=":material/refresh:", key="refrescar_sprints"):
+        _sprints_abiertos.clear()
         st.rerun()
-    if opciones[elegido] == OTRO:
-        return st.text_input("Sprint name", placeholder="PI34.1").strip() or None
-    return opciones[elegido]
+    nombre = opciones[elegido]
+    if nombre == OTRO:
+        nombre = col_nombre.text_input("Sprint name", placeholder="PI34.1").strip() or None
+    return nombre, elegidos
 
 
 @st.cache_data(ttl=600, show_spinner="Reading the filter's JQL from Jira…")
@@ -1022,7 +1058,7 @@ def _catalogo(cfg_yaml: str) -> dict:
 
 
 def _limpiar_caches():
-    for f in (_jql_filtro, _catalogo, _sprints_jira, _sprints_reconstruibles):
+    for f in (_jql_filtro, _catalogo, _sprints_abiertos, _sprints_reconstruibles):
         f.clear()
 
 
@@ -1095,21 +1131,21 @@ def pagina_extraccion():
     jql_base = seccion_filtro()
 
     st.subheader("Snapshot")
-    c1, c2 = st.columns(2)
-    tipo = c1.radio("Snapshot type", ["inicio", "cierre", "intermedio"], horizontal=True, format_func=tipo_txt,
+    tipo = st.radio("Snapshot type", ["inicio", "cierre", "intermedio"], horizontal=True, format_func=tipo_txt,
                     help="**Weekly flow:** 1) **start** (Tuesday 9:00) = the commitment. "
                          "2) optional **mid-sprint** snapshots to follow progress. "
                          "3) **close** (next Tuesday 17:30) = the outcome, taken *before* closing the sprint "
                          "in Jira if your filter uses `openSprints()`. The report compares start and close; "
                          "the Power BI CSVs update automatically. Everything is counted in tickets.")
-    with c2:
-        sprint = selector_sprint()
-    ir = st.button("Run extraction", icon=":material/play_arrow:", type="primary", disabled=not env_ok())
+    sprint, sprints_jira = selector_sprint()
+    ir = st.button("Run extraction", icon=":material/play_arrow:", type="primary",
+                   disabled=not env_ok() or sprints_jira == [])
     if ir:
         logs = []
         with st.status("Extracting from Jira...", expanded=True) as stt:
             try:
-                df, path = extract(cfg, tipo, sprint, log=lambda t: (logs.append(t), st.write(t)))
+                df, path = extract(cfg, tipo, sprint, log=lambda t: (logs.append(t), st.write(t)),
+                                  sprints_jira=sprints_jira)
                 export_powerbi(cfg)
                 stt.update(label=f"Done: {len(df)} tickets · {os.path.basename(path)}", state="complete")
             except Exception as e:

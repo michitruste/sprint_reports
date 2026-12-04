@@ -11,7 +11,8 @@ import pandas as pd
 
 from .config import data_dir, data_root, list_teams, load_env, load_raw_config, normaliza_sprint
 from .metrics import (COLOR_CARRY, COLOR_ENG, GRP_COMMITTED, GRP_ADDED, SEG_COLORES, EN_DONE, EN_RFA, EN_TOTAL, TRANS_DONE, TRANS_RFA, ideales_transiciones, lecturas_transiciones,
-                      SEGMENTOS, build_report, comentario_del_dia, detail_table, format_value, history, resumen_por_dia)
+                      SEGMENTOS, build_report, comentario_del_dia, detail_table, format_value, history, resumen_por_dia,
+                      texto_sprints_jira)
 from .snapshots import TIPO_LABEL, list_snapshots, load_notes, load_snapshot, opciones_sprint
 
 # Raw snapshot columns (internal names) -> English names for Power BI
@@ -128,6 +129,8 @@ def to_excel(rep: dict) -> bytes:
     resumen = pd.DataFrame(
         [("Sprint", s["sprint"]), ("Start snapshot", s["inicio_ts"]),
          ("Close snapshot", "—" if s.get("sin_cierre") else s["cierre_ts"]),
+         ("Jira sprints (start)", " · ".join(s.get("sprints_jira_inicio") or [])),
+         ("Jira sprints (close)", "—" if s.get("sin_cierre") else " · ".join(s.get("sprints_jira_cierre") or [])),
          ("Total committed (tickets)", s["committed"]),
          ("Carried-in carry over (tickets)", s["carry_in"]),
          ("Delivered (tickets)", r(s["delivered"])),
@@ -696,6 +699,7 @@ font-size:12px;font-weight:600;white-space:nowrap}}
 <h1>{html.escape(titulo)}</h1>
 <div class="muted">Start: {html.escape(s['inicio_ts'])} · {cierre_txt} ·
 Generated {datetime.now():%Y-%m-%d %H:%M} · Unit: tickets</div>
+{f'<div class="muted">{html.escape(texto_sprints_jira(s))}</div>' if texto_sprints_jira(s) else ''}
 
 <h2>1 · Sprint Summary</h2>
 <div class="kpis">{kpis}</div>

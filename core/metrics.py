@@ -139,20 +139,56 @@ def _pi_orden(nombre: str):
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-def sprints_previos(txt, actual: str, cfg: dict) -> list[str]:
+def sprints_incluidos(df: pd.DataFrame | None) -> list[str]:
+    """Jira sprints a snapshot covers: its `sprints_incluidos` column or, in snapshots without it, the
+    distinct current sprints (`sprint_actual`) of its tickets."""
+    if df is None or df.empty:
+        return []
+    for col in ("sprints_incluidos", "sprint_actual"):
+        if col in df:
+            vals = [x.strip() for v in df[col].fillna("").astype(str) for x in v.split(";")]
+            vals = list(dict.fromkeys(x for x in vals if x and x != "nan"))
+            if vals:
+                return vals if col == "sprints_incluidos" else sorted(vals)
+    return []
+
+
+def texto_sprints_jira(s: dict) -> str:
+    """"Jira sprints: A · B" for the report header (start and close listed apart when they differ)."""
+    ini, fin = s.get("sprints_jira_inicio") or [], s.get("sprints_jira_cierre") or []
+    if not ini and not fin:
+        return ""
+    if not fin or fin == ini:
+        return "Jira sprints: " + " · ".join(ini or fin)
+    return f"Jira sprints — start: {' · '.join(ini) or '—'} | close: {' · '.join(fin)}"
+
+
+def sprints_actuales(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict) -> set[str]:
+    """Normalized names that count as THIS sprint (not as a previous one): the snapshot's sprint name +
+    every Jira sprint the start/close snapshots cover (several, for teams with unnormalized names)."""
+    nombres = {normaliza_sprint(start["sprint"].iloc[0], cfg)} if "sprint" in start and len(start) else set()
+    for df in (start, end):  # only the explicit column: older snapshots keep counting as before
+        if df is not None and "sprints_incluidos" in df:
+            nombres |= {normaliza_sprint(x, cfg) for x in sprints_incluidos(df[["sprints_incluidos"]])}
+    return {n for n in nombres if n}
+
+
+def sprints_previos(txt, actual, cfg: dict) -> list[str]:
     """Distinct previous sprints of a ticket (normalized names), without the current sprint.
 
     `txt` is the snapshot "sprints" column ("QA - PI34.1; PI34.1 Automation"). Several Jira
     sprints with the same normalized name count once. Sprints later than the current one
-    (when both look like PI<n>.<s>) are not previous and are skipped.
+    (when both look like PI<n>.<s>) are not previous and are skipped. `actual` is one normalized name
+    or a set of them (every Jira sprint the snapshot covers).
     """
-    orden_actual = _pi_orden(actual)
+    actuales = {actual} if isinstance(actual, str) else set(actual)
+    orden_actual = max((o for o in map(_pi_orden, actuales) if o), default=None)
     vistos = []
     if txt is None or (isinstance(txt, float) and pd.isna(txt)):  # NaN is truthy: it would be a sprint "nan"
         txt = ""
     for x in str(txt).split(";"):
         n = normaliza_sprint(x, cfg)
-        if not n or n == actual or n in vistos:
+        if not n or n in actuales or n in vistos:
             continue
         orden = _pi_orden(n)
         if orden_actual and orden and orden > orden_actual:
@@ -161,7 +197,7 @@ def sprints_previos(txt, actual: str, cfg: dict) -> list[str]:
     return vistos
 
 
-def _num_previos(d: pd.DataFrame, sufijo: str, actual: str, cfg: dict) -> pd.Series:
+def _num_previos(d: pd.DataFrame, sufijo: str, actual, cfg: dict) -> pd.Series:
     """Number of previous sprints per ticket for the start ("ini") or close ("fin") snapshot."""
     col = f"sprints_{sufijo}"
     if col in d:
@@ -519,7 +555,8 @@ def compare(start: pd.DataFrame, end: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     d["f_verifying_start"] = d["en_inicio"] & (d["categoria_ini"].fillna("") == CAT_VERIFYING)
     d["f_total_end"] = d["en_cierre"]
     # previous sprints counted by normalized name: "QA - PI34.1" and "PI34.1 Automation" are one sprint
-    actual = normaliza_sprint(start["sprint"].iloc[0], cfg) if "sprint" in start and len(start) else ""
+    # every Jira sprint the snapshots cover is this sprint, not a previous one
+    actual = sprints_actuales(start, end, cfg)
     d["previos_ini"] = _num_previos(d, "ini", actual, cfg)
     d["previos_fin"] = _num_previos(d, "fin", actual, cfg)
     d["sprints_carried"] = 1 + d["previos_fin"].where(d["en_cierre"], d["previos_ini"])
@@ -698,8 +735,9 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
     sprint_actual = normaliza_sprint(start["sprint"].iloc[0], cfg) if "sprint" in start and len(start) else ""
 
     # --- carried-in: committed tickets that were already in previous sprints
+    actuales = sprints_actuales(start, None if sin_cierre else end, cfg)
     def anteriores(txt):
-        return " → ".join(sprints_previos(txt, sprint_actual, cfg))
+        return " → ".join(sprints_previos(txt, actuales, cfg))
     ci = d[d["f_carry_in"]]
     carry_in = pd.DataFrame({
         "Ticket": ci["key"], "Summary": ci["summary"], "Assignee": ci["assignee_ini"].fillna(""),
@@ -721,6 +759,9 @@ def build_report(start: pd.DataFrame, end: pd.DataFrame | None, cfg: dict,
         "inicio_ts": str(start["snapshot_ts"].iloc[0]) if "snapshot_ts" in start and len(start) else "",
         "cierre_ts": str(end["snapshot_ts"].iloc[0]) if "snapshot_ts" in end and len(end) else "",
         "cierre_tipo": str(end["snapshot_tipo"].iloc[0]) if "snapshot_tipo" in end and len(end) else "",
+        # Jira sprints each snapshot covers (shown in the report header)
+        "sprints_jira_inicio": sprints_incluidos(start),
+        "sprints_jira_cierre": [] if sin_cierre else sprints_incluidos(end),
         **vars_,
         "say_do_ratio": fx.get("say_do_ratio"),
         "engineering_delivery_ratio": fx.get("engineering_delivery_ratio"),

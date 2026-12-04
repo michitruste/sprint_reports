@@ -392,7 +392,8 @@ def _fila_en(base: dict, hist: list[dict], periodos: list[dict], t: pd.Timestamp
 
 
 def sprints_desde_historial(cfg: dict, client: JiraClient, issues: list[dict], df: pd.DataFrame,
-                            sprint: str, momento: datetime, log=print) -> tuple[dict[str, list], dict]:
+                            sprint: str, momento: datetime, log=print,
+                            ids_actuales: set[str] | None = None) -> tuple[dict[str, list], dict]:
     """Normal extraction: completes the "sprints" column of each ticket with the sprints it was in
     while they were active (from the changelog), so a ticket moved by hand from one sprint to
     another still counts as carry-in. The current sprint (all Jira sprints with the normalized
@@ -413,8 +414,10 @@ def sprints_desde_historial(cfg: dict, client: JiraClient, issues: list[dict], d
         log(f"  warning: sprint history not used ({e}); carry-in uses the Sprint field only.")
         return {}, {}
     corte = pd.Timestamp(momento.astimezone()).tz_convert("UTC")
-    actual = {sid for sid, s in catalogo.items() if normaliza_sprint(s["name"], cfg) == sprint}
-    inicios = [catalogo[i]["start"] for i in actual if catalogo[i]["start"] is not None and catalogo[i]["start"] <= corte]
+    # the current sprint: every Jira sprint with its normalized name + the ones chosen for the snapshot
+    actual = {sid for sid, s in catalogo.items() if normaliza_sprint(s["name"], cfg) == sprint} | set(ids_actuales or ())
+    inicios = [catalogo[i]["start"] for i in actual
+               if i in catalogo and catalogo[i]["start"] is not None and catalogo[i]["start"] <= corte]
     df["sprint_inicio"] = _fecha_txt(min(inicios)) if inicios else ""
     por_key = {it["key"]: it for it in issues}
     historiales, fallidos, agregados = {}, set(), 0
@@ -620,8 +623,9 @@ def reconstruir(cfg: dict, sprint: str, client: JiraClient | None = None, log=pr
            "tickets_inicio": len(filas_ini), "tickets_cierre": len(filas_fin) if completo else None}
     t_ini = _local(min(s["start"] for s in grupo) + margen)
     inicio_txt = _fecha_txt(min(s["start"] for s in grupo))  # when the sprint started in Jira
-    filas_ini = [dict(f, sprint_inicio=inicio_txt) for f in filas_ini]
-    filas_fin = [dict(f, sprint_inicio=inicio_txt) for f in filas_fin]
+    incluidos = "; ".join(s["name"] for s in grupo)  # Jira sprints the rebuilt snapshots cover
+    filas_ini = [dict(f, sprint_inicio=inicio_txt, sprints_incluidos=incluidos) for f in filas_ini]
+    filas_fin = [dict(f, sprint_inicio=inicio_txt, sprints_incluidos=incluidos) for f in filas_fin]
     df_ini = add_days(pd.DataFrame(filas_ini, columns=cols), t_ini)
     out["inicio"] = save_snapshot(df_ini, cfg, sprint, "inicio", t_ini, fuente=FUENTE_CHANGELOG)
     log(f"Start rebuilt: {len(df_ini)} tickets → {out['inicio']}")

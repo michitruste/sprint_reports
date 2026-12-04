@@ -44,6 +44,8 @@ COLUMNAS = [
     # comments written during the sprint (+ the last one before it) of the tickets blocked or in verifying at some
     # point: JSON [{"t": "YYYY-MM-DD HH:MM:SS" local, "a": author, "x": text}], oldest first
     "comentarios_sprint",
+    # Jira sprints the snapshot covers ("Team A Sprint 12; Team A QA Sprint 12"), same value in every row
+    "sprints_incluidos",
 ]
 
 
@@ -465,6 +467,56 @@ def sprints_en_filtro(cfg: dict, client: JiraClient | None = None) -> list[dict]
     return sorted(vistos.values(), key=lambda s: (ORDEN_ESTADO_SPRINT.get(s["state"], 3), -_id(s)))
 
 
+def sprints_abiertos_filtro(cfg: dict, client: JiraClient | None = None) -> tuple[list[dict], int]:
+    """Open Jira sprints (active / future) in the Sprint field of the filter's tickets, one per Jira
+    sprint (NOT grouped by normalized name): [{id, name, normalizado, state, tickets}], active first,
+    newest first (Jira id). Also returns how many tickets have no open sprint (a sprint selection
+    leaves them out). Raises ValueError if the JQL needs {sprint}."""
+    campo = cfg.get("campos", {}).get("sprint")
+    if not campo:
+        raise ValueError("Set the Sprint field ID in Settings → Fields.")
+    client = client or client_from_env(cfg)
+    issues = client.search(build_jql(cfg), [campo], int(cfg.get("jira", {}).get("page_size", 100)))
+    vistos: dict[str, dict] = {}
+    sin_sprint = 0
+    for it in issues:
+        abiertos = [s for s in parse_sprints((it.get("fields") or {}).get(campo))
+                    if s["id"] and s["state"] in ("active", "future")]
+        sin_sprint += not abiertos
+        for s in abiertos:
+            v = vistos.setdefault(str(s["id"]), {"id": str(s["id"]), "name": s["name"], "state": s["state"],
+                                                 "normalizado": normaliza_sprint(s["name"], cfg), "tickets": 0})
+            v["tickets"] += 1
+    def _id(s):
+        return int(s["id"]) if str(s["id"]).isdigit() else 0
+    return sorted(vistos.values(), key=lambda s: (ORDEN_ESTADO_SPRINT.get(s["state"], 3), -_id(s))), sin_sprint
+
+
+# How the sprints of a snapshot are chosen when nobody picks them (scheduled runs, default of the app):
+#   "todos"   = every ticket the filter returns (as always)
+#   "reciente" = only the newest active Jira sprint (and the active ones with its same normalized name):
+#                for teams that leave old sprints open
+MODOS_SPRINTS_AUTO = {"todos": "Every ticket of the filter", "reciente": "Only the newest active sprint"}
+
+
+def seleccion_auto(sprints: list[dict], modo: str) -> list[dict]:
+    """Default sprints of a snapshot among `sprints` (from sprints_abiertos_filtro)."""
+    if modo != "reciente":
+        return list(sprints)
+    activos = [s for s in sprints if s["state"] == "active"] or list(sprints)
+    if not activos:
+        return []
+    nuevo = activos[0]  # already sorted newest first
+    return [s for s in activos if s["normalizado"] == nuevo["normalizado"]]
+
+
+def jql_con_sprints(jql: str, ids: list[str]) -> str:
+    """`jql` limited to the Jira sprints `ids` (AND sprint in (...)), keeping ORDER BY at the end."""
+    m = re.search(r"\s+order\s+by\s+.*$", jql, re.IGNORECASE | re.DOTALL)
+    cuerpo, orden = (jql[:m.start()], jql[m.start():]) if m else (jql, "")
+    return f"({cuerpo.strip()}) AND sprint in ({', '.join(str(i) for i in ids)}){orden}"
+
+
 def requested_fields(cfg: dict) -> list[str]:
     f = cfg.get("campos", {})
     extra = [f.get(k) for k in ("sprint", "flagged", "razon_bloqueo",
@@ -475,13 +527,27 @@ def requested_fields(cfg: dict) -> list[str]:
 
 
 def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient | None = None,
-            log=print) -> tuple[pd.DataFrame, Path]:
-    """Runs the full extraction and saves the snapshot. Returns (df, path)."""
+            log=print, sprints_jira: list[dict] | None = None) -> tuple[pd.DataFrame, Path]:
+    """Runs the full extraction and saves the snapshot. Returns (df, path).
+
+    sprints_jira: Jira sprints to include ({id, name}, from sprints_abiertos_filtro); only the filter's
+    tickets in them are taken. None = jira.sprints_auto of the team ("todos": the whole filter)."""
     tipo = TIPO_ALIAS.get(tipo, tipo)
     if tipo not in TIPOS:
         raise ValueError(f"snapshot type must be one of {list(TIPO_ALIAS)} (or {TIPOS})")
     client = client or client_from_env(cfg)
     jql = build_jql(cfg, sprint)
+    modo = (cfg.get("jira", {}) or {}).get("sprints_auto", "todos")
+    if sprints_jira is None and modo != "todos" and "{sprint}" not in (cfg.get("jira", {}).get("jql") or ""):
+        abiertos, _ = sprints_abiertos_filtro(cfg, client)
+        sprints_jira = seleccion_auto(abiertos, modo)
+        log(f"Sprints chosen automatically ({MODOS_SPRINTS_AUTO.get(modo, modo)}): "
+            + (", ".join(s["name"] for s in sprints_jira) or "none"))
+    if sprints_jira:
+        jql = jql_con_sprints(jql, [s["id"] for s in sprints_jira])
+        if not sprint:  # named after the chosen active sprint with the most tickets (then the newest)
+            sprint = max(sprints_jira, key=lambda s: (s.get("state") == "active", s.get("tickets", 0),
+                                                      int(s["id"]) if str(s["id"]).isdigit() else 0))["name"]
     log(f"JQL: {jql}")
     issues = client.search(jql, requested_fields(cfg), int(cfg["jira"].get("page_size", 100)),
                            progress=lambda n: log(f"  {n} tickets downloaded..."))
@@ -494,13 +560,18 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
         sprint = Counter(nombres).most_common(1)[0][0] if nombres else f"Sprint_{ts:%Y%m%d}"
         log(f"Detected sprint: {sprint}")
     sprint = normaliza_sprint(sprint, cfg)  # "QA - PI34.1 Automation" -> "PI34.1"
+    # Jira sprints this snapshot covers: the chosen ones, or the current sprint of the filter's tickets
+    # (computed before the close adds the tickets that left the sprint)
+    incluidos = [s["name"] for s in sprints_jira] if sprints_jira else \
+        sorted({x for x in df["sprint_actual"].fillna("").astype(str) if x and x != "nan"})
 
     # previous sprints from the changelog: a ticket moved by hand keeps the sprint Jira removed
     # from its field (carry-in). Optional because it costs one Jira call per ticket.
     historiales, ctx = {}, {}
     if (cfg.get("reconstruccion", {}) or {}).get("carry_in_con_historial", True):
         from .reconstruct import sprints_desde_historial  # here: reconstruct imports this module
-        historiales, ctx = sprints_desde_historial(cfg, client, issues, df, sprint, ts, log)
+        historiales, ctx = sprints_desde_historial(cfg, client, issues, df, sprint, ts, log,
+                                                   ids_actuales={str(s["id"]) for s in sprints_jira or []})
 
     # close: tickets of the start snapshot taken out of the sprint are kept with the date they left,
     # so the report can count the ones moved right before closing as carry over (24 h rule)
@@ -535,6 +606,7 @@ def extract(cfg: dict, tipo: str, sprint: str | None = None, client: JiraClient 
         df.at[idx, "ultimo_comentario"], df.at[idx, "fecha_ultimo_comentario"] = ultimo_comentario(comentarios)
         df.at[idx, "comentarios_sprint"] = comentarios_sprint(comentarios, inicio)
     df = add_days(df, ts)
+    df["sprints_incluidos"] = "; ".join(incluidos)
 
     path = save_snapshot(df, cfg, sprint, tipo, ts)
     log(f"Snapshot saved to {path}")
@@ -646,7 +718,8 @@ def load_snapshot(path: str | Path) -> pd.DataFrame:
     df = df.drop(columns=["story_points"], errors="ignore")
     df["num_sprints"] = pd.to_numeric(df["num_sprints"], errors="coerce").fillna(0).astype(int)
     for c in ("verificando_desde", "dias_verificando", "entro_sprint", "salio_sprint", "sprint_inicio",
-              "entro_rfa", "rfa_a_done", "historial_estados", "historial_bloqueo", "comentarios_sprint"):  # columns older snapshots lack
+              "entro_rfa", "rfa_a_done", "historial_estados", "historial_bloqueo", "comentarios_sprint",
+              "sprints_incluidos"):  # columns older snapshots lack
         if c not in df:
             df[c] = ""
     for c in ("dias_bloqueado", "dias_verificando"):

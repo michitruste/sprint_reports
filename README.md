@@ -85,8 +85,14 @@ filter, read from Jira, or the JQL you typed) and, under *Change filter / previe
 filter number or link, type a JQL (it takes priority over the filter) and preview the tickets it returns.
 
 The sprint name is detected from the Sprint field (active sprint). To set it yourself: `--sprint "PI34.1"`.
-In the app it is chosen from a **sprint list taken from Jira** (Sprint field of the filter's tickets; the active one is
-preselected). If your JQL uses `{sprint}`, the list cannot be queried and you type the name.
+In the app, **Jira sprints to include** lists the open sprints (active / future) of the filter's tickets one by one,
+as they are named in Jira, with their ticket count: untick old sprints a team never closed, and only the filter's
+tickets in the chosen sprints go into the snapshot. **Snapshot name** suggests the chosen active sprint with the most
+tickets (or pick an existing name / type one). Each snapshot saves the Jira sprints it covers (`sprints_incluidos`):
+the report and the HTML show them under the dates, and they all count as *this* sprint for carry-in.
+For scheduled runs, *Scheduled runs take* (saved per team, `jira.sprints_auto`) chooses between the whole filter
+(`todos`, default) and only the newest active sprint (`reciente`; active sprints with the same normalized name are
+taken together). If your JQL uses `{sprint}`, the list cannot be queried and you type the name.
 Names are **normalized** with a pattern: `QA - PI34.1 Automation` → `PI34.1`, `PI39 | Sprint 4` → `PI39.4`
 (also `PI 34-1`, `PI-34.1`, `PI39 Sprint 4`). With two capture groups (PI number, sprint number) the result is `PI<n>.<s>`.
 Change it in Settings → General (`sprints.patron` in config.yaml).
